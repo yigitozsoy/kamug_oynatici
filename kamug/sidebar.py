@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QListVie
 from . import icons
 from .i18n import t
 from .library import fmt_time, human_size
-from .theme import theme, color, qcolor, accent, current_name
+from .theme import theme, color, qcolor, accent, current_name, mac_style
 from .widgets import IconButton, Chip
 
 THUMB_SIZES = {"small": (120, 68), "normal": (168, 94), "large": (212, 119)}
@@ -110,7 +110,8 @@ class MediaDelegate(QStyledItemDelegate):
         if is_cur or hovered:
             bg = qcolor("selected" if is_cur else "hover")
             path = QPainterPath()
-            path.addRoundedRect(QRectF(r.adjusted(2, 1, -2, -1)), 10, 10)
+            rad = 7 if mac_style() else 10
+            path.addRoundedRect(QRectF(r.adjusted(2, 1, -2, -1)), rad, rad)
             p.fillPath(path, bg)
 
         tw_, th_ = thumb_size()
@@ -284,17 +285,24 @@ class Sidebar(QWidget):
             head.addWidget(b)
         lay.addLayout(head)
 
-        chips = QHBoxLayout()
-        chips.setContentsMargins(8, 4, 0, 4)
-        chips.setSpacing(8)
+        row = QHBoxLayout()
+        row.setContentsMargins(8, 4, 0, 4)
+        # Mac görünümünde çipler birleşik bir "segmented control" olur
+        self.chip_row = QWidget(self)
+        self.chip_row.setObjectName("ChipRow")
+        self.chip_row.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        chips = QHBoxLayout(self.chip_row)
+        self._chip_lay = chips
         self.chips = {}
         for key in ("all", "video", "audio", "image", "model"):
             c = Chip(t("f_" + key))
             c.clicked.connect(lambda _=False, k=key: self._on_chip(k))
             chips.addWidget(c)
             self.chips[key] = c
-        chips.addStretch(1)
-        lay.addLayout(chips)
+        row.addWidget(self.chip_row)
+        row.addStretch(1)
+        lay.addLayout(row)
+        theme.bind(self, lambda s: s._apply_style())
 
         self.model = MediaModel(self)
         self.view = QListView(self)
@@ -321,6 +329,12 @@ class Sidebar(QWidget):
         lay.addWidget(self.empty)
         self._sort = "explorer"
         theme.changed.connect(lambda _: self.view.viewport().update())
+
+    def _apply_style(self):
+        mac = mac_style()
+        self._chip_lay.setContentsMargins(*((2, 2, 2, 2) if mac else (0, 0, 0, 0)))
+        self._chip_lay.setSpacing(1 if mac else 8)
+        self.layout().setContentsMargins(*((8, 8, 10, 0) if mac else (4, 0, 8, 0)))
 
     def _on_chip(self, key):
         self.set_filter_visual(key)

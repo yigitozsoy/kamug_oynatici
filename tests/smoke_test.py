@@ -1308,6 +1308,33 @@ def gui_tests(done):
         settle()
         assert not prefs.get("dev_mode") and not con.is_open()
 
+    @step(10, "Mac görünümü: düğmeler, durum çubuğu, Tercihler; YouTube'a dönüş")
+    def _():
+        from kamug.theme import theme as th, mac_style
+        tb = w.titlebar
+        assert not mac_style() and not w.statusbar.isVisible() and not tb.lights.isVisible()
+        prefs.set("ui_style", "mac")
+        th.apply()
+        w._apply_layout()
+        app.processEvents()
+        assert tb.height() == 46 and not tb.lights.isVisible() and tb.btn_close.isVisible()  # varsayılan: Windows düğmeleri
+        assert w.statusbar.isVisible() and w.statusbar.texts()[1], w.statusbar.texts()
+        prefs.set("window_buttons", "mac")
+        tb.apply_style()
+        assert tb.lights.isVisible() and not tb.btn_close.isVisible()
+        d = dialogs.PreferencesDialog(w, "appearance")
+        assert d.cmb_wb.isEnabled() and d.cmb_style.currentData() == "mac"
+        d.close()
+        prefs.set("status_bar", False)
+        w._apply_layout()
+        assert not w.statusbar.isVisible()
+        for k, v in (("ui_style", "youtube"), ("window_buttons", "windows"), ("status_bar", True)):
+            prefs.set(k, v)
+        th.apply()
+        w._apply_layout()
+        tb.apply_style()
+        assert tb.height() == tb.HEIGHT and tb.btn_close.isVisible() and not w.statusbar.isVisible()
+
     @step(10, "arka planda hazır bekleme: kapatınca gizlenir, uyanınca dosya açılır, tepsi simgesi")
     def _():
         from kamug import background

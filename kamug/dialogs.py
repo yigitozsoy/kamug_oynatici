@@ -171,6 +171,24 @@ QListWidget#LayoutEditor::item:selected { background: rgba(128,128,128,0.25); co
 """
 
 
+# Mac görünümünde kategori simgelerinin renkli kareleri (mor/eflatun yok)
+TILE_COLORS = {"general": "#8e8e93", "appearance": "#0a84ff", "personal": "#30b0c7", "window": "#64748b",
+               "playback": "#ff3b30", "subtitles": "#ff9f0a", "series": "#34c759", "transcript": "#e0a800",
+               "files": "#1e90ff", "shortcuts": "#8e8e93", "about": "#636366"}
+
+
+def _mac_prefs_qss():
+    from .theme import side_bg, pal
+    c = pal()
+    return f"""
+QListWidget#PrefNav {{ background: {side_bg()}; border: none; border-right: 1px solid {c['divider']};
+    font-size: 13px; padding: 10px 0px; }}
+QListWidget#PrefNav::item {{ padding: 3px 8px; border-radius: 6px; margin: 1px 10px; color: {c['text']}; }}
+QListWidget#PrefNav::item:selected, QListWidget#PrefNav::item:selected:!active {{
+    background: {c['selected']}; color: {c['text']}; }}
+"""
+
+
 class PreferencesDialog(ThemedDialog):
     PAGES = ["general", "appearance", "personal", "window", "playback", "subtitles", "series", "transcript", "files",
              "shortcuts", "about"]
@@ -181,21 +199,26 @@ class PreferencesDialog(ThemedDialog):
         super().__init__(win, t("preferences"))
         self.win = win
         self.resize(900, 660)
-        self.setStyleSheet(PREFS_QSS)
+        from .theme import mac_style
+        mac = mac_style()
+        self.setStyleSheet(PREFS_QSS + (_mac_prefs_qss() if mac else ""))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         body = QHBoxLayout()
-        body.setContentsMargins(8, 10, 0, 0)
+        body.setContentsMargins(*((0, 0, 0, 0) if mac else (8, 10, 0, 0)))
         body.setSpacing(6)
         outer.addLayout(body, 1)
         self.nav = QListWidget()
         self.nav.setObjectName("PrefNav")
         self.nav.setFixedWidth(220)
-        self.nav.setIconSize(QSize(20, 20))
+        self.nav.setIconSize(QSize(22, 22) if mac else QSize(20, 20))
         self.stack = QStackedWidget()
         body.addWidget(self.nav)
-        body.addWidget(self.stack, 1)
+        rcol = QVBoxLayout()           # Mac: Kapat düğmesi sağ sütunda, kenar çubuğu tam boy
+        rcol.setSpacing(0)
+        rcol.addWidget(self.stack, 1)
+        body.addLayout(rcol, 1)
         builders = {"general": self._page_general, "appearance": self._page_appearance,
                     "personal": self._page_personal, "window": self._page_window,
                     "playback": self._page_playback, "subtitles": self._page_subtitles, "series": self._page_series,
@@ -203,7 +226,8 @@ class PreferencesDialog(ThemedDialog):
         from . import icons
         from .theme import color
         for key in self.PAGES:
-            it = QListWidgetItem(icons.icon(self.ICONS[key], color("text"), 20), "  " + t("cat_" + key))
+            ic = icons.tile_icon(self.ICONS[key], TILE_COLORS[key], 22) if mac else                 icons.icon(self.ICONS[key], color("text"), 20)
+            it = QListWidgetItem(ic, "  " + t("cat_" + key))
             self.nav.addItem(it)
             self.stack.addWidget(self._scroll_page(builders[key]))
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
@@ -216,7 +240,7 @@ class PreferencesDialog(ThemedDialog):
         ok.setObjectName("Primary")
         ok.clicked.connect(self.accept)
         btns.addWidget(ok)
-        outer.addLayout(btns)
+        (rcol if mac else outer).addLayout(btns)
 
     # ---------------------------------------------------------------- yardımcılar
     def _scroll_page(self, builder):
@@ -295,6 +319,23 @@ class PreferencesDialog(ThemedDialog):
         self.cmb_theme.currentIndexChanged.connect(self._theme)
         lay.addWidget(_row(t("theme"), self.cmb_theme, t("theme_variants_desc")))
         lay.addWidget(_row(t("accent_color"), self._accent_swatches(), t("accent_desc")))
+        self.cmb_style = QComboBox()
+        for k in ("youtube", "mac"):
+            self.cmb_style.addItem(t("ui_style_" + k), k)
+        self.cmb_style.setCurrentIndex(1 if prefs.get("ui_style", "youtube") == "mac" else 0)
+        self.cmb_style.currentIndexChanged.connect(self._ui_style)
+        lay.addWidget(_row(t("ui_style"), self.cmb_style, t("ui_style_desc")))
+        mac_now = prefs.get("ui_style", "youtube") == "mac"
+        self.cmb_wb = QComboBox()
+        for k in ("windows", "mac"):
+            self.cmb_wb.addItem(t("wb_" + k), k)
+        self.cmb_wb.setCurrentIndex(1 if prefs.get("window_buttons", "windows") == "mac" else 0)
+        self.cmb_wb.currentIndexChanged.connect(
+            lambda i: (prefs.set("window_buttons", self.cmb_wb.itemData(i)), self.win.titlebar.apply_style()))
+        self.cmb_wb.setEnabled(mac_now)
+        lay.addWidget(_row(t("p_window_buttons"), self.cmb_wb, t("p_window_buttons_desc")))
+        lay.addWidget(_row(t("p_status_bar"), self._toggle("status_bar", lambda _v: self.win._apply_layout(), True),
+                           t("p_status_bar_desc")))
 
     def _page_personal(self, lay):
         lay.addWidget(_section(t("cat_personal")))
@@ -703,6 +744,12 @@ class PreferencesDialog(ThemedDialog):
         theme.apply(self.cmb_theme.itemData(i))
         if self.win.current:
             self.win.info.set_details(self.win.current)
+
+    def _ui_style(self, i):
+        prefs.set("ui_style", self.cmb_style.itemData(i))
+        self.cmb_wb.setEnabled(self.cmb_style.itemData(i) == "mac")
+        theme.apply()
+        self.win._apply_layout()
 
     def _lang(self, i):
         prefs.set("language", self.cmb_lang.itemData(i))

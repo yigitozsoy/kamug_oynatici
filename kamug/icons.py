@@ -138,5 +138,24 @@ def pixmap(name: str, color: str = "#ffffff", size: int = 24) -> QPixmap:
     return pm
 
 
+def tile_icon(name: str, bg: str, size: int = 24, dpr: float = 2.0) -> QIcon:
+    """Mac Sistem Ayarları gibi: renkli yuvarlak kare üstünde beyaz simge."""
+    from PyQt6.QtCore import Qt, QRectF
+    from PyQt6.QtGui import QPainter, QColor, QPixmap
+    px = int(size * dpr)
+    out = QPixmap(px, px)
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(bg))
+    p.drawRoundedRect(QRectF(0, 0, px, px), px * 0.23, px * 0.23)
+    inner = int(px * 0.66)
+    p.drawPixmap((px - inner) // 2, (px - inner) // 2, pixmap(name, "#ffffff", inner))
+    p.end()
+    out.setDevicePixelRatio(dpr)
+    return QIcon(out)
+
+
 def icon(name: str, color: str = "#ffffff", size: int = 24) -> QIcon:
     return QIcon(pixmap(name, color, size))

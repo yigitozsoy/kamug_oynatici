@@ -39,6 +39,9 @@ def asset(name: str) -> str:
 DEFAULTS = {
     "language": "tr",
     "theme": "dark",            # dark | light
+    "ui_style": "youtube",
+    "status_bar": True,
+    "window_buttons": "windows",  # Mac görünümünde: windows (sağda) | mac (solda trafik ışıkları)         # Mac görünümünde alttaki durum çubuğu      # youtube | mac (Mac görünümü: trafik ışıkları, ince çizgiler, küçük köşeler)
     "volume": 100,
     "muted": False,
     "autoplay": True,

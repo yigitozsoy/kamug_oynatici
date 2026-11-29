@@ -19,7 +19,7 @@ from .library import Library, fmt_time
 from .overlay import PlayerOverlay, EdgeArrow, arrow_rects
 from .popup_menu import MenuPopup
 from .sidebar import Sidebar
-from .theme import theme, current_name
+from .theme import theme, current_name, mac_style
 from .titlebar import TitleBar
 from .views import HomeView, AudioView, InfoBar
 from . import vlc_engine
@@ -412,6 +412,10 @@ class MainWindow(QMainWindow):
         self.sidebar.set_sort(self.lib.sort)
         self.right.addWidget(self.sidebar)
         self.body_lay.addWidget(self.right)
+        # Mac görünümü: pencerenin en altında ince durum çubuğu (Tercihler › Görünüm'den kapatılabilir)
+        from .statusbar import StatusBar
+        self.statusbar = StatusBar(self, root)
+        v.addWidget(self.statusbar)
 
     def _connect_overlay(self):
         o = self.overlay
@@ -474,12 +478,23 @@ class MainWindow(QMainWindow):
         has_media = self.current is not None
         self.info.setVisible(has_media and not self._theater and not immersive and bool(lp.get("show_infobar")))
         self.titlebar.set_sidebar_checked(show_side)
+        self.titlebar.update()
+        self.statusbar.setVisible(mac_style() and bool(prefs.get("status_bar", True)) and not immersive
+                                  and not self._theater and (has_media or bool(self.lib.folder)))
+        self.statusbar.refresh()
         if immersive:
             self.body_lay.setContentsMargins(0, 0, 0, 0)
             self.main_lay.setContentsMargins(0, 0, 0, 0)
         elif self._theater:
             self.body_lay.setContentsMargins(0, 0, 0, 0)
             self.main_lay.setContentsMargins(0, 0, 0, 0)
+        elif mac_style():
+            # Mac: yan panel kenara yaslı tam boy kenar çubuğu, video kendi boşluğunda
+            m = 16 if has_media else 0
+            side_m = 0 if show_side else m
+            left = lp.get("sidebar_side") == "left"
+            self.body_lay.setContentsMargins(side_m if left else m, 0, m if left else side_m, 0)
+            self.main_lay.setContentsMargins(0, 12 if has_media else 0, 0, 10 if has_media else 0)
         else:
             side_m = 8 if show_side else (16 if has_media else 0)
             main_m = 16 if has_media else 0
@@ -851,6 +866,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{title} - kamug")
         self.overlay.set_title(title)
         self.info.set_item(item, t("n_items", n=len(self.lib.all_items)))
+        self.statusbar.refresh()
         if prev is None or prev.kind != item.kind or not item.is_playable:
             pass
         if item.is_playable:

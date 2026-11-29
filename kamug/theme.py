@@ -207,8 +207,80 @@ def tinted_logo(height: int, dpr: float = 1.0):
     return out
 
 
+def mac_style() -> bool:
+    """Mac görünümü (Tercihler › Görünüm › Arayüz stili; varsayılan YouTube)."""
+    return prefs.get("ui_style", "youtube") == "mac"
+
+
+def _shade(hex_color, amount):
+    """#rrggbb rengini açar (amount > 0) ya da koyulaştırır (amount < 0); amount 0..1."""
+    from PyQt6.QtGui import QColor
+    c = QColor(hex_color)
+    if not c.isValid():
+        return hex_color
+    t_ = 255 if amount > 0 else 0
+    a = abs(amount)
+    return "#%02x%02x%02x" % tuple(int(v + (t_ - v) * a) for v in (c.red(), c.green(), c.blue()))
+
+
+def side_bg() -> str:
+    """Mac görünümünde yan panelin (kenar çubuğu) zemini: pencereden bir ton farklı."""
+    c = pal()
+    return _shade(c["bg"], 0.07) if current_name() == "dark" else _shade(c["bg"], -0.035)
+
+
+def mac_stylesheet(c) -> str:
+    dark = current_name() == "dark"
+    side = side_bg()
+    return f"""
+#TitleBar {{ background: {c['bg']}; border-bottom: 1px solid {c['divider']}; }}
+#Wordmark {{ font-size: 15px; font-weight: 600; letter-spacing: -0.2px; }}
+QToolButton#IconBtn, QPushButton#IconBtn {{ border-radius: 7px; }}
+#Sidebar {{ background: {side}; border-left: 1px solid {c['divider']}; }}
+#SectionTitle {{ font-size: 13px; font-weight: 600; }}
+#VideoTitle {{ font-size: 17px; font-weight: 600; }}
+#DescBox {{ border-radius: 10px; }}
+#SearchBox {{
+    border-radius: 8px; border: 1px solid {c['input_border']}; padding: 0px 10px; font-size: 13px;
+    background: {c['surface'] if dark else _shade(c['bg'], -0.05)};
+}}
+#SearchBox:focus {{ border: 1px solid {accent()}; }}
+QPushButton#Chip {{ border-radius: 6px; padding: 4px 10px; font-size: 12px; }}
+#ChipRow {{ background: {c['surface'] if dark else _shade(side, -0.06)}; border-radius: 8px; }}
+#ChipRow QPushButton#Chip {{ background: transparent; color: {c['text']}; padding: 3px 11px; font-weight: 500; }}
+#ChipRow QPushButton#Chip:hover {{ background: {c['hover']}; }}
+#ChipRow QPushButton#Chip:checked {{
+    background: {_shade(c['surface'], 0.16) if dark else '#ffffff'}; color: {c['text']};
+    border: 1px solid {c['divider']};
+}}
+#StatusBar {{ background: {side}; border-top: 1px solid {c['divider']}; }}
+QLabel#StatusText {{ color: {c['text2']}; font-size: 11px; }}
+#InfoBar QPushButton#Pill {{ background: transparent; }}
+#InfoBar QPushButton#Pill:hover {{ background: {c['hover']}; }}
+#InfoBar QPushButton#Pill:pressed {{ background: {c['pressed']}; }}
+QPushButton#Pill {{ border-radius: 7px; padding: 0px 12px; height: 30px; }}
+QPushButton#Primary, QPushButton#Accent {{ border-radius: 7px; padding: 0px 14px; height: 30px; font-size: 13px; }}
+QPushButton#Flat {{ border-radius: 7px; height: 30px; }}
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{ border-radius: 6px; padding: 4px 8px; }}
+QCheckBox::indicator {{ border-radius: 4px; border: 1px solid {c['text3']}; width: 14px; height: 14px; }}
+QMenu {{ border-radius: 9px; padding: 5px 0px; }}
+QMenu::item {{ padding: 4px 30px 4px 10px; margin: 0px 5px; border-radius: 5px; }}
+QMenu::item:selected {{ background: {c['selected']}; }}
+QMenu::separator {{ margin: 5px 10px; }}
+QScrollBar:vertical {{ width: 8px; }}
+QScrollBar::handle:vertical {{ border-radius: 3px; }}
+QScrollBar:horizontal {{ height: 8px; }}
+QTabBar::tab {{ padding: 5px 12px; border-radius: 6px; border: none; margin: 2px; font-weight: 500; }}
+QTabBar::tab:selected {{ background: {c['surface']}; border: none; }}
+"""
+
+
 def stylesheet() -> str:
     c = pal()
+    return _base_stylesheet(c) + (mac_stylesheet(c) if mac_style() else "")
+
+
+def _base_stylesheet(c) -> str:
     return f"""
 * {{
     font-family: "Segoe UI Variable Text";

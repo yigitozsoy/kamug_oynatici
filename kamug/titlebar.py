@@ -1,10 +1,84 @@
 """Üst çubuk: solda logo, ortada (isteğe bağlı) arama, sağda işlem düğmeleri ve pencere kontrolleri."""
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, pyqtSignal, QRectF, QPointF, QEvent
+from PyQt6.QtGui import QPainter, QColor, QPen
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QLineEdit, QToolButton, QSizePolicy
 
 from .i18n import t
 from .theme import theme, tinted_logo
 from .widgets import IconButton
+
+
+class TrafficLights(QWidget):
+    """Mac görünümünde pencere düğmeleri: kapat / küçült / büyüt (üzerine gelince simgeler)."""
+    clicked = pyqtSignal(str)
+    D, GAP = 12, 8
+    COLORS = {"close": ("#ff5f57", "#e0443e"), "min": ("#febc2e", "#dea123"), "max": ("#28c840", "#1aab29")}
+    ORDER = ("close", "min", "max")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(3 * self.D + 2 * self.GAP + 4, self.D + 8)
+        self.setMouseTracking(True)
+        self._hover = False
+        self._down = None
+
+    def _at(self, x):
+        for i, k in enumerate(self.ORDER):
+            x0 = 2 + i * (self.D + self.GAP)
+            if x0 - 3 <= x <= x0 + self.D + 3:
+                return k
+        return None
+
+    def event(self, e):
+        if e.type() == QEvent.Type.Enter:
+            self._hover = True
+            self.update()
+        elif e.type() == QEvent.Type.Leave:
+            self._hover = False
+            self.update()
+        return super().event(e)
+
+    def mousePressEvent(self, e):
+        self._down = self._at(e.position().x())
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        k, self._down = self._down, None
+        self.update()
+        if k and k == self._at(e.position().x()):
+            self.clicked.emit(k)
+
+    def paintEvent(self, _e):
+        from .theme import current_name
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        win = self.window()
+        active = win.isActiveWindow() or self._hover or not win.isVisible() or win.pos().x() < -10000
+        dark = current_name() == "dark"
+        y = (self.height() - self.D) / 2
+        for i, k in enumerate(self.ORDER):
+            r = QRectF(2 + i * (self.D + self.GAP), y, self.D, self.D)
+            fill, edge = self.COLORS[k]
+            if not active:
+                fill, edge = ("#3a3a3c", "#4a4a4c") if dark else ("#dcdcdc", "#c8c8c8")
+            c = QColor(fill)
+            if self._down == k:
+                c = c.darker(125)
+            p.setPen(QPen(QColor(edge), 0.6))
+            p.setBrush(c)
+            p.drawEllipse(r)
+            if self._hover:
+                p.setPen(QPen(QColor(0, 0, 0, 150), 1.3, cap=Qt.PenCapStyle.RoundCap))
+                cx, cy, h = r.center().x(), r.center().y(), 3.0
+                if k == "close":
+                    p.drawLine(QPointF(cx - h, cy - h), QPointF(cx + h, cy + h))
+                    p.drawLine(QPointF(cx - h, cy + h), QPointF(cx + h, cy - h))
+                elif k == "min":
+                    p.drawLine(QPointF(cx - h - 0.5, cy), QPointF(cx + h + 0.5, cy))
+                else:
+                    p.drawLine(QPointF(cx - h - 0.5, cy), QPointF(cx + h + 0.5, cy))
+                    p.drawLine(QPointF(cx, cy - h - 0.5), QPointF(cx, cy + h + 0.5))
+        p.end()
 
 
 class TitleBar(QWidget):
@@ -31,6 +105,13 @@ class TitleBar(QWidget):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 0, 0, 0)
         lay.setSpacing(4)
+        self._lay = lay
+        # Mac görünümü: pencere düğmeleri solda trafik ışıkları
+        self.lights = TrafficLights(self)
+        self.lights.clicked.connect(lambda k: {"close": self.close, "min": self.minimize,
+                                               "max": self.maximize}[k].emit())
+        lay.addWidget(self.lights)
+        lay.addSpacing(6)
 
         brand = QWidget(self)
         brand.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -106,6 +187,8 @@ class TitleBar(QWidget):
             lay.addWidget(b, 0, Qt.AlignmentFlag.AlignTop)
         self.update_theme_icon()
         theme.changed.connect(lambda _: self.update_theme_icon())
+        theme.changed.connect(lambda _: self.apply_style())
+        self.apply_style()
         from .config import prefs
         self.set_search_visible(bool(prefs.get("show_search", False)))
         self.apply_personalization()
@@ -130,6 +213,42 @@ class TitleBar(QWidget):
                 from .config import prefs
                 show = show and bool(prefs.get("yt_enabled", False))
             w.setVisible(show)
+
+    def apply_style(self):
+        """YouTube (Windows düğmeleri sağda) ya da Mac görünümü (trafik ışıkları solda, daha alçak çubuk)."""
+        from .theme import mac_style
+        from .config import prefs
+        mac = mac_style()
+        # Mac görünümünde de pencere düğmeleri varsayılan olarak Windows'taki gibi sağda
+        lights = mac and prefs.get("window_buttons", "windows") == "mac"
+        self.lights.setVisible(lights)
+        h = 46 if mac else self.HEIGHT
+        for b in (self.btn_min, self.btn_max, self.btn_close):
+            b.setVisible(not lights)
+            b.setFixedSize(46, h if mac else 34)
+        self.setFixedHeight(h)
+        self._lay.setContentsMargins(16 if mac else 12, 0, 10 if lights else 0, 0)
+        self.left_box.setContentsMargins(0, 0 if mac else 6, 0, 0)
+        for w in self._tb_widgets.values():
+            n = 32 if mac else (36 if w is self.btn_prefs else 40)
+            w.setFixedSize(n, n)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        from .theme import mac_style, side_bg, qcolor
+        side = getattr(self.window(), "right", None)
+        if not mac_style() or side is None or not side.isVisible():
+            return
+        x = side.mapTo(self.window(), side.rect().topLeft()).x() - self.mapTo(self.window(), self.rect().topLeft()).x()
+        p = QPainter(self)
+        p.fillRect(x, 0, side.width(), self.height(), QColor(side_bg()))
+        p.fillRect(x, 0, 1, self.height(), qcolor("divider"))
+        p.end()
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.Type.ActivationChange:
+            self.lights.update()
+        super().changeEvent(e)
 
     def set_search_visible(self, on):
         self.search.setVisible(on)

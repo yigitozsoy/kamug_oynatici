@@ -89,6 +89,7 @@ kamug/
   window.py             MainWindow: düzen, oynatma, PiP, pin, tam ekran, Snap, dosya işlemleri (en büyük dosya)
   overlay.py            video üstü kontroller (ayrı saydam üst pencere, aşağıya bak)
   popup_menu.py         ⚙ menü altyapısı · player_menu.py menü sayfaları
+  statusbar.py          Mac görünümünde alttaki durum çubuğu
   sidebar.py            sağdaki "Bu klasörde" listesi (model + delegate, küçük resimler)
   titlebar.py           özel başlık çubuğu (çerçevesiz pencere)
   views.py              ana sayfa, müzik görünümü (kapak + etiketler), alttaki bilgi çubuğu
@@ -306,6 +307,14 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   `CloseApplicationsFilter=*.exe` kullanır (yoksa Gezgin'i kapatmayı öneriyor, kapatınca masaüstü gidiyor) ve
   ssInstall'da kilitli DLL'in adını `KamugThumbs.dll.N.old` yapıp yenisini yazar (`MoveAsideThumbDll`). Kullanıcının bilgisayarında
   test için `build\thumbnail\KamugThumbs.dll` HKCU'ya kayıtlı (2026-11-12); kurulum bunu kurulum klasörüne çevirir.
+
+- **Mac görünümü (3.4; `ui_style` = youtube | mac, varsayılan youtube):** `theme.mac_stylesheet` temel stil
+  sayfasının üstüne eklenir (küçük köşeler, ince çizgiler, `#ChipRow` birleşik filtre, kenarlıksız bilgi çubuğu
+  düğmeleri, `side_bg()` kenar çubuğu zemini). Üst çubuk 46 px; `TitleBar.paintEvent` yan panelin üstünü kenar
+  çubuğu renginde boyar (tam boy kenar çubuğu görünümü). Pencere düğmeleri `window_buttons` (windows sağda varsayılan
+  | mac = `TrafficLights` solda). `statusbar.py` alttaki durum çubuğu (`status_bar`, yalnızca Mac'te; görünürken
+  0,5 sn'de bir `texts()` tazelenir). Tercihler Mac'te Sistem Ayarları gibi (`icons.tile_icon`, `TILE_COLORS`, mor yok).
+  Stil değişince `theme.apply()` + `win._apply_layout()` + `titlebar.apply_style()`.
 
 ### Kod yazım alışkanlıkları
 - Yorumlar ve docstring'ler **Türkçe**. Kullanıcıya görünen her metin `i18n.py`'de `(tr, en)` çifti olarak
