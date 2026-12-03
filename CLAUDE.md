@@ -1,3 +1,7 @@
+> **Ortak hafıza:** Çalışma tarzı, tasarım zevki ve iş akışı kuralları `C:\Users\yigit\Documents\bilig\AGENTS.md` dosyasında (tek kaynak, tüm hesaplar ve Gemini için).
+> İşe başlarken onu ve `C:\Users\yigit\Documents\bilig\20 Projeler\kamug\DEVIR.md` dosyasını oku; kullanıcı "devret" deyince DEVIR.md'nin en üstüne kayıt ekle.
+> Uygulamalar `C:\Users\yigit\OneDrive\Desktop\apps\<ad>` altında.
+
 # kamug — Claude için proje notları
 
 Bu dosya Claude Code'un her oturumda okuduğu proje belleği. Önceki uzun geliştirme sohbetinin özeti:
@@ -234,6 +238,19 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   (sil, klasörde göster, düzenle, bilgi, dizi, transkript) kapalı, bilgi çubuğunda "İndir" (`download`). VLC hatası
   → `_restream` bir kez adresi yeniler, kaldığı yerden sürer. Eski yt-dlp YouTube'un JS denetimini çözemiyor:
   günlük `-U` şart (play_stream de yapar). Basılı tutunca hızlanma: `hold_rate` (1.5–4x), `hold_area` (anywhere | right).
+  **Profil ızgarası (social.py, profile_dialog.py):** `social.profile_info(url)` kanal/profil linkini tanır (YouTube
+  @kanal/channel/c/user + videos/shorts/streams sekmeleri, TikTok @kullanıcı, Instagram kullanıcı posts/reels,
+  Pinterest pano/kullanıcı, Reddit r/ u/). Ana sayfadaki "Linkten aç" ve başlık çubuğundaki indir düğmesi
+  `LinkDialog` (link_dialog.py) açar: site çipi + kullanıcı adı (`social.profile_url`) ya da link; panodaki link
+  kendiliğinden açılmaz, yalnızca "Panodaki link" düğmesiyle kutuya yazılır; "Son açılanlar" `link_recent`
+  (`open_profile` → `add_recent`). Ctrl+V / sürükleme eskisi gibi doğrudan açar. `open_link_dialog` profili `ProfileDialog`'a (modelsiz ayrı pencere),
+  `photo_first` linki `PostDialog`'a (collage: fotoğraflar ‹ ›, müzik kamug'da akış, yalnızca müzik / fotoğraf / ikisi
+  indir; `gallery_command(content=)` gallery-dl `--filter` ile) yollar. Listeleme: yt-dlp `--flat-playlist
+  --lazy-playlist -I a:b -O video:kamug-item {json}` (sayfa 30), gallery-dl `-j --range` (dosya sırası, gönderiye
+  göre birleştirilir). Izgara QListWidget + `_TileDelegate`; öğe verisi UserRole'de **sıra numarası** (PyQt sözlüğü
+  kopyalar). Küçük resimler `ThumbLoader` (urllib, 4 iş, `%LOCALAPPDATA%\kamug\web_thumbs`). Giriş yalnızca çerezle
+  (`yt_cookies`; uygulama içi tarayıcı istenmedi, Instagram çerezsiz çalışmaz). İndirme `_Job` kuyruğu, 2 paralel;
+  yt-dlp "video yok" derse gallery-dl ile tekrar. Gerçek sitelerle henüz denenmedi (2026-12-02, internet yoktu).
 - **Transkript ve OCR (transcript.py, screen_text.py, transcript_panel.py, yazit_export.py; varsayılan kapalı,
   `transcript_enabled`):** bilgi çubuğunda "Transkript" düğmesi → sağ panelde (`self.right`, `_tr_panel`) sekmeler
   Konuşma | Ekrandaki yazılar, satıra tıklayınca o ana gider, `_tick` → `set_time`. Konuşma: whisper.cpp **b5907 CPU**
@@ -276,6 +293,11 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
 - **3MF okuma hızı:** `<mesh>` blokları ElementTree'ye verilmez (`_cut_meshes`); köşe/üçgenler tırnak içi
   değerlerden numpy ile okunur (`_quoted_cols`), Bambu'nun `paint_color` gibi öznitelikleri önce atılır, olmazsa
   düzenli ifade yoluna düşülür. Kullanıcı gömülü 3MF önizleme resmini istemedi (kendi çizimimiz kalsın).
+  **Dilimlenmiş 3MF (`.gcode.3mf`, Bambu):** ağ yoktur; `load_3mf` parça bulamazsa `Metadata/plate_N.gcode`'u
+  `parse_gcode` ile okur (G0-G3, yaylar 0,05 mm sapmayla bölünür, "Custom" başlangıç kodu ve gezinme çizilmez),
+  çizgiler Λ kesitli şerit (4 üçgen, yumuşak normal), renk `filament_colour`/slice_info, çok koyu renk griye açılır;
+  birden çok tabla yan yana. 38 MB G-code ~2,5 sn. Pencere bir model okurken (`thumbs.opening`) model küçük resim
+  işleri bekler, açılan modeli ikinci kez okumaz (`store_model_thumb` çizer).
 - **3D küçük resim sınırları:** `model_thumb_count` (açık dosyaya en yakın N model, listede görünen sıraya göre,
   varsayılan 20) ve `model_thumb_mb` (varsayılan 20 MB). Sınır dışı model önbelleğe "resim yok" yazılmadan simgeyle
   gösterilir; açılınca yüklü modelden çizilir (`store_model_thumb`). Model küçük resimleri `_MODEL_LOCK` ile tek tek.
@@ -308,6 +330,15 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   ssInstall'da kilitli DLL'in adını `KamugThumbs.dll.N.old` yapıp yenisini yazar (`MoveAsideThumbDll`). Kullanıcının bilgisayarında
   test için `build\thumbnail\KamugThumbs.dll` HKCU'ya kayıtlı (2026-11-12); kurulum bunu kurulum klasörüne çevirir.
 
+- **Uygulama içi güncelleme (updater.py, update_dialog.py; `update_check` varsayılan açık):** yalnızca donmuş exe'de
+  (`KAMUG_UPDATE_TEST` deneme için). Açılıştan 15 sn sonra, 20 saatte bir `releases/latest` (~5 KB, kimliksiz API) sorulur;
+  yeni sürüm → başlık çubuğunda `update` düğmesi (kişiselleştirmede, yalnızca sürüm varken görünür) + OSD. Pencere:
+  notlar (Markdown; GitHub'ın tek satırlık "Full Changelog"u gizlenir), Bu sürümü atla (`update_skip`), Güncelle →
+  `%LOCALAPPDATA%\kamug\updates`'e iner, boyut + API'deki `digest` (sha256) doğrulanır, ana pencere kapanır (kaydedilmemiş
+  düzenleme varsa iptal edilebilir), `/SILENT /SP- /SUPPRESSMSGBOXES /NOCANCEL /CURRENTUSER|/ALLUSERS /DIR= /kamugrelaunch=1`
+  ile kurulum; installer.iss [Run] `RelaunchAfterUpdate` kamug'u `runasoriginaluser` açar. Taşınabilir sürüm (yanında
+  unins000.exe yok) yalnızca sürüm sayfasını açar. `cleanup()` kurulmuş sürümlerin dosyalarını siler. Gerçek bir sürümle
+  uçtan uca (indir → sessiz kur → yeniden aç) henüz denenmedi.
 - **Mac görünümü (3.4; `ui_style` = youtube | mac, varsayılan youtube):** `theme.mac_stylesheet` temel stil
   sayfasının üstüne eklenir (küçük köşeler, ince çizgiler, `#ChipRow` birleşik filtre, kenarlıksız bilgi çubuğu
   düğmeleri, `side_bg()` kenar çubuğu zemini). Üst çubuk 46 px; `TitleBar.paintEvent` yan panelin üstünü kenar
@@ -387,5 +418,4 @@ ProgID'lerde `EditFlags=0x10000` (FTA_OpenIsSafe) var: yoksa internetten inen (M
   action-gh-release). Yeni (Node 24) sürümlerine yükselt.
 - Kurulum dosyası adını sürümsüz yapmak (`kamug-setup.exe`) → web sitesindeki
   `releases/latest/download/...` linki hiç değişmez. Kullanıcıya önerildi, karar verilmedi.
-- Uygulama içi "yeni sürüm var" bildirimi (GitHub Releases API) — önerildi, yapılmadı.
 - `docs/` ekran görüntüleri eski arayüzden (eski logo, ⚙ tercih simgesi); güncellenebilir.

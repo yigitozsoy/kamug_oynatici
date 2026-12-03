@@ -358,9 +358,12 @@ class DownloadDialog(ThemedDialog):
         if self.list_mode:
             ok = ok and (not self.entries or bool(self._selected()))
         self.btn_go.setEnabled(ok)
+        from . import social
+        other = bool(url) and (social.profile_info(url) is not None or ytdl.photo_first(url))
+        self.btn_go.setText(t("pf_open") if other else t("yt_download"))
         if hasattr(self, "btn_watch"):
-            self.btn_watch.setEnabled(url is not None and not busy and not self.list_mode
-                                      and not ytdl.playlist_only(url) and not ytdl.photo_first(url))
+            self.btn_watch.setEnabled(url is not None and not busy and not self.list_mode and not other
+                                      and not ytdl.playlist_only(url))
         self.bar.setVisible(busy)
 
     def _pick_folder(self):
@@ -461,6 +464,11 @@ class DownloadDialog(ThemedDialog):
         if not url:
             self.lbl_info.setText("")
             self._show_list(False)
+            return
+        from . import social
+        if social.profile_info(url):
+            self._show_list(False)
+            self.lbl_info.setText(t("pf_is_profile"))
             return
         if ytdl.photo_first(url):
             self._show_list(False)
@@ -660,6 +668,12 @@ class DownloadDialog(ThemedDialog):
         if not self._url():
             return
         self._save_prefs()
+        from . import social
+        if social.profile_info(self._url()) or ytdl.photo_first(self._url()):
+            url = self._url()                  # profil: ızgara; fotoğraf gönderisi: önizleme penceresi
+            self.accept()
+            self.win.open_link_dialog(url)
+            return
         if not self.list_mode and ytdl.photo_first(self._url()):
             url = self._url()
             self._ensure_tool(lambda: self._download_photos(url), "gallery")

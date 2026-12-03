@@ -86,6 +86,13 @@ DEFAULTS = {
     "yt_parallel": 1,           # oynatma listesi: 1 = sırayla, 3 = aynı anda
     "yt_link_action": "ask",    # Ctrl+V / sürüklenen link: ask (indirme penceresi) | stream (indirmeden izle)
     "yt_stream_quality": "1080",  # indirmeden izlerken en yüksek çözünürlük
+    "pf_mode": "media",         # profil ızgarası: media (video / fotoğraflar) | audio | all (fotoğraf + müzik)
+    "pf_folder": "",            # profil indirmelerinin ana klasörü (boş: yt_folder); altına "<Site> <kullanıcı>"
+    "update_check": True,       # günde bir kez GitHub'da yeni sürüm denetimi (updater.py)
+    "update_checked": 0,        # son denetimin zamanı (time.time)
+    "update_skip": "",          # "Bu sürümü atla" denen sürüm (otomatik denetimde gösterilmez)
+    "link_site": "link",       # Linkten aç girişinde son seçilen site: link | youtube | tiktok | instagram | ...
+    "link_recent": [],          # son açılan profiller: [site, kullanıcı, link]
     "transcript_enabled": False,  # Transkript paneli (konuşma + ekrandaki yazılar)
     "tr_model": "balanced",     # fast | balanced | best (whisper.cpp modeli)
     "tr_lang": "auto",          # auto | tr | en

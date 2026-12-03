@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 from collections import OrderedDict
 
 from PyQt6.QtCore import QCoreApplication, QObject, QRunnable, QThreadPool, pyqtSignal, QThread, QMutex, QWaitCondition, Qt
@@ -253,8 +254,21 @@ class _ThumbJob(QRunnable):
             elif self.kind == KIND_MODEL:
                 if self.size < 400 * 1024 * 1024:
                     from .model_io import load_model, render_preview
+                    # Pencere bir modeli açarken bekle: aynı anda iki büyük model okumak ikisini de yavaşlatır
+                    # (Python tek çekirdekte çalışır), açılan modeli ise ikinci kez okumaya gerek yok
+                    t0 = time.monotonic()
+                    while self.svc.opening and time.monotonic() - t0 < 60:
+                        if self.path in self.svc.opening or self.gen != self.svc.generation or self.svc.closed:
+                            break
+                        time.sleep(0.05)
+                    if self.path in self.svc.opening:
+                        self._emit(QImage(), {})     # pencere yüklenince kendisi çizer (store_model_thumb)
+                        return
                     with _MODEL_LOCK:
                         if self.gen != self.svc.generation:   # beklerken klasör değişti
+                            return
+                        if os.path.exists(meta_f):           # beklerken açılan modelden çizildi
+                            self._emit(QImage(jpg) if os.path.exists(jpg) else QImage(), {})
                             return
                         m = load_model(self.path)
                         img = render_preview(m, 320, 180)
@@ -298,6 +312,7 @@ class ThumbnailService(QObject):
         self.signals = _ThumbSignals()
         self.signals.ready.connect(self._on_ready, Qt.ConnectionType.QueuedConnection)
         self._requested = set()
+        self.opening = set()     # pencerenin şu an okuduğu 3D modeller (küçük resim işleri bekler)
         self.closed = False
         app = QCoreApplication.instance()
         if app is not None:

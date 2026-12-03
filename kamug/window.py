@@ -241,6 +241,11 @@ class MainWindow(QMainWindow):
         # Dosyayla açılınca önce dosya gelsin: video/müzik motoru load_item'da zaten kurar, görselde ise
         # motor (~70 ms, ana iş parçacığı) görsel ekrana geldikten sonra kurulur.
         QTimer.singleShot(1500 if paths else 0, self._ensure_engine)
+        # Güncelleme: açılıştan 15 sn sonra (açılışı yavaşlatmasın), günde en çok bir kez
+        from . import updater
+        self.updater = updater.Checker(self)
+        self.updater.found.connect(self._update_found)
+        QTimer.singleShot(15000, self._auto_update_check)
 
         self.ui_timer = QTimer(self)
         self.ui_timer.setInterval(30)
@@ -326,7 +331,8 @@ class MainWindow(QMainWindow):
         tb.open_folder.connect(self.open_folder_dialog)
         tb.theme_clicked.connect(self.toggle_theme)
         tb.pin_clicked.connect(lambda: self.set_pinned(not self._pinned))
-        tb.download_clicked.connect(lambda: self.open_link_dialog(self._clipboard_link() or ""))
+        tb.download_clicked.connect(self.open_link_entry)
+        tb.update_clicked.connect(self.show_update)
         tb.prefs_clicked.connect(self.show_preferences)
         tb.sidebar_clicked.connect(self.toggle_sidebar)
         tb.search_changed.connect(self._on_search)
@@ -355,7 +361,7 @@ class MainWindow(QMainWindow):
         self.home = HomeView(self.stack)
         self.home.open_file.connect(self.open_file_dialog)
         self.home.open_folder.connect(self.open_folder_dialog)
-        self.home.open_link.connect(lambda: self.open_link_dialog(self._clipboard_link() or ""))
+        self.home.open_link.connect(self.open_link_entry)
         self.home.open_recent.connect(lambda p: self.open_paths([p]))
         self.stack.addWidget(self.home)
         self.video_host = QWidget()
@@ -1030,7 +1036,11 @@ class MainWindow(QMainWindow):
         self.toast.show_text(t("loading"))
         from .model_io import load_model
 
+        opening = self.thumbs.opening
+        opening.add(item.path)
+
         def done(model, path=item.path):
+            opening.discard(path)
             self._model_cache.pop(path, None)
             self._model_cache[path] = model
             # Bellekte en fazla 3 model / ~6 milyon üçgen tut
@@ -1040,10 +1050,11 @@ class MainWindow(QMainWindow):
             if self.current and self.current.path == path:
                 self.toast.hide()
                 self._show_model(self.current, model)
-                if self.thumbs._skip_model(self.current):   # listede küçük resmi yoktu: şimdi çiz
-                    self.thumbs.store_model_thumb(self.current, model)
+                # listede küçük resmi yoksa (sınır dışı ya da küçük resim işi açılmasını bekledi) şimdi çiz
+                self.thumbs.store_model_thumb(self.current, model)
 
         def fail(msg, path=item.path):
+            opening.discard(path)
             if self.current and self.current.path == path:
                 key = {"compressed": "model_compressed", "ply_points": "model_points",
                        "cad_missing": "model_cad_missing"}.get(str(msg), "cannot_open_model")
@@ -2555,14 +2566,60 @@ class MainWindow(QMainWindow):
         return True
 
     def open_link_dialog(self, url=""):
+        from . import social, ytdl
+        if url and social.profile_info(url):
+            self.open_profile(url)
+            return
+        if url and ytdl.photo_first(url):
+            self.open_post(url)
+            return
         from .ytdl_dialog import DownloadDialog
         DownloadDialog(self, url).exec()
 
+    # ================================================================== güncelleme
+    def _auto_update_check(self):
+        from . import updater
+        if not updater.enabled():
+            return
+        updater.cleanup()
+        if prefs.get("update_check", True) and updater.due():
+            self.updater.check()
+
+    def _update_found(self, info):
+        self.titlebar.set_update(info["version"])
+        self.osd(t("up_osd", v=info["version"]))
+
+    def show_update(self):
+        info = self.updater.info
+        if info is None:
+            return
+        from .update_dialog import UpdateDialog
+        UpdateDialog(self, info).exec()
+
+    def open_link_entry(self):
+        """Linkten aç: site seçip kullanıcı adı yaz ya da link yapıştır (panodaki link kendiliğinden açılmaz)."""
+        from .link_dialog import LinkDialog
+        LinkDialog(self).exec()
+
+    def open_profile(self, url):
+        """Kanal / profil linki: gönderiler ızgarada (ayrı pencere, kamug kullanılmaya devam edilir)."""
+        from .profile_dialog import ProfileDialog
+        from .link_dialog import add_recent
+        add_recent(url)
+        d = ProfileDialog(self, url)
+        self._profile_windows = [w for w in getattr(self, "_profile_windows", []) if w.isVisible()] + [d]
+        d.show()
+
+    def open_post(self, url):
+        """Fotoğraf gönderisi (TikTok collage, Pinterest…): fotoğraflar + müzik önizlemesi, parça parça indirme."""
+        from .profile_dialog import PostDialog
+        PostDialog(self, url).show()
+
     def open_link(self, url):
         """Ctrl+V / sürükleme: tercihe göre indirme penceresi ya da doğrudan izle."""
-        from . import ytdl
+        from . import social, ytdl
         if prefs.get("yt_link_action", "ask") == "stream" and ytdl.installed() and not ytdl.playlist_only(url) \
-                and not ytdl.photo_first(url):
+                and not ytdl.photo_first(url) and not social.profile_info(url):
             self.play_stream(url)
         else:
             self.open_link_dialog(url)

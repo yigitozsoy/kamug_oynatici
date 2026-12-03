@@ -270,6 +270,30 @@ def _3mf_variants():
         os.remove(M(f))
 
 
+@check("Dilimlenmiş 3MF (.gcode.3mf): yazıcı yolu 3D olarak açılıyor")
+def _sliced_3mf():
+    import json
+    import zipfile
+    from kamug.model_io import load_model
+    # 10x10 mm kare, iki katman; ortada bir yay (G3); başlangıç kodu ("Custom") ve gezinme çizilmez
+    g = ["M83", "G90", "; FEATURE: Custom", "G1 X0 Y-5 E5", "G1 X50 Y-5 E5",
+         "; Z_HEIGHT: 0.2", "; LAYER_HEIGHT: 0.2", "; LINE_WIDTH: 0.4", "; FEATURE: Outer wall"]
+    for zl in (0.2, 0.4):
+        g += [f"G1 Z{zl}", "G1 X0 Y0 F3000", "G1 X10 Y0 E0.5", "G1 X10 Y10 E0.5",
+              "G3 X0 Y10 I-5 J0 E0.8", "G1 X0 Y0 E0.5", "G1 E-0.8", "G1 X30 Y30"]
+    with zipfile.ZipFile(M("tabla.gcode.3mf"), "w") as z:
+        z.writestr("3D/3dmodel.model", '<?xml version="1.0"?><model xmlns="http://schemas.microsoft.com/'
+                   '3dmanufacturing/core/2015/02"><resources/><build/></model>')
+        z.writestr("Metadata/plate_1.gcode", "\n".join(g))
+        z.writestr("Metadata/project_settings.config", json.dumps({"filament_colour": ["#FF0000"]}))
+    m = load_model(M("tabla.gcode.3mf"))
+    assert m.triangles > 0 and np.allclose(m.parts[0].color[:3], (1, 0, 0)), m.parts[0].color
+    # Y-yukarı: genişlik 10 mm + çizgi kalınlığı (yay üstte 5 mm taşar); yükseklik iki katman
+    assert abs(m.size[0] - 10.4) < 0.05 and abs(m.size[1] - 0.4) < 1e-3, m.size
+    assert 15.0 < m.size[2] < 15.6, m.size
+    os.remove(M("tabla.gcode.3mf"))
+
+
 @check("3D küçük resim sınırları (dosya sayısı / MB)")
 def _model_thumb_limits():
     from kamug.library import MediaItem
@@ -417,6 +441,70 @@ def _transcript_core():
     assert note["format"] == "delta-note" and note["version"] == 2
     links = [i["ln"] for i in note["items"] if "ln" in i]
     assert links and links[0] == {"kamug": r"C:\v\ders.mp4", "t": 1.0}, links
+
+
+@check("profil / kanal: link tanıma, liste satırları, gallery-dl JSON, collage dosyaları")
+def _social_core():
+    import json
+    from kamug import social
+    pi = social.profile_info
+    assert pi("https://www.youtube.com/@kanal")["tabs"][0][1] == "https://www.youtube.com/@kanal/videos"
+    assert pi("https://youtube.com/@kanal/shorts")["tabs"][0][0] == "shorts"
+    assert pi("https://www.youtube.com/watch?v=abcdefghijk") is None
+    assert pi("https://www.tiktok.com/@biri?lang=tr")["user"] == "@biri"
+    assert pi("https://www.tiktok.com/@biri/video/1") is None and pi("https://www.tiktok.com/@biri/photo/1") is None
+    ig = pi("https://www.instagram.com/biri/reels/")
+    assert ig["tool"] == "gallery" and ig["tabs"][0][0] == "reels", ig
+    assert pi("https://www.instagram.com/p/Cabc/") is None and pi("https://www.instagram.com/reel/abc/") is None
+    assert pi("https://www.reddit.com/r/pics/")["user"] == "r/pics" and pi("https://www.pinterest.com/pin/1/") is None
+    assert social.tiktok_photo("https://www.tiktok.com/@a/photo/7")
+    cmd = social.profile_command("https://www.tiktok.com/@a", 31, 60, "firefox")
+    assert "-I" in cmd and "31:60" in cmd and "--flat-playlist" in cmd and "--cookies-from-browser" in cmd
+    it = social.parse_profile_line("kamug-item " + json.dumps(
+        {"id": "abc", "title": "Başlık\nikinci", "url": "https://www.youtube.com/shorts/abc", "duration": 59,
+         "view_count": 1234567, "thumbnails": [{"url": "k", "width": 120}, {"url": "o", "width": 480},
+                                               {"url": "b", "width": 1280}]}), "youtube")[1]
+    assert (it["kind"], it["thumb"], it["title"], it["views"]) == ("short", "o", "Başlık ikinci", 1234567.0), it
+    h = social.parse_profile_line('kamug-head {"channel": "Kanal", "channel_follower_count": 15300}')[1]
+    assert h["name"] == "Kanal" and social.human_count(h["followers"], "tr") == "15,3 B"
+    assert social.human_count(2500000, "en") == "2.5M"
+    kw = {"post_shortcode": "P1", "description": "Gönderi", "date": "2025-03-01 10:00:00"}
+    data = [[2, kw], [3, "https://c/1.jpg", dict(kw, extension="jpg", display_url="https://c/1t.jpg")],
+            [3, "https://c/2.mp4", dict(kw, extension="mp4", video_url="https://c/2.mp4")],
+            [3, "https://c/3.jpg", {"post_shortcode": "P2", "extension": "jpg"}],
+            [3, "https://c/m.mp3", {"id": "T", "extension": "mp3"}]]
+    posts, n = social.parse_gallery_json("uyarı\n" + json.dumps(data), "instagram")
+    assert n == 4 and [p["id"] for p in posts] == ["P1", "P2", "T"], posts
+    assert posts[0]["kind"] == "video" and posts[0]["files"] == 2 and posts[0]["thumb"] == "https://c/1t.jpg"
+    assert posts[0]["url"] == "https://www.instagram.com/p/P1/" and posts[0]["date"] == "20250301"
+    photos, music = social.post_media(json.dumps(
+        [[3, f"https://t/{i}.jpeg", {"id": "7", "extension": "jpeg"}] for i in range(3)]
+        + [[3, "https://t/a.mp3", {"id": "7", "extension": "mp3"}]]))
+    assert len(photos) == 3 and music == "https://t/a.mp3"
+    from kamug import ytdl
+    g = ytdl.gallery_command("https://www.tiktok.com/@a/photo/7", TMP, "", "music")
+    assert "--filter" in g and "extension in" in g[g.index("--filter") + 1]
+    assert "--filter" not in ytdl.gallery_command("https://x/1", TMP)
+    # Pinterest kullanıcısı panolar yerine pinler; TikTok süresiz öğe = fotoğraf gönderisi; gallery-dl hataları
+    assert pi("https://www.pinterest.com/biri/")["tabs"][0][1].endswith("/biri/pins/")
+    tk = social.parse_profile_line("kamug-item " + json.dumps(
+        {"id": "9", "title": "x", "url": "https://www.tiktok.com/@a/video/9"}), "tiktok")[1]
+    assert tk["kind"] == "photo", tk
+    assert social.gallery_errors(json.dumps([[-1, {"error": "NotFoundError", "message": "Yok"}]])) == ["Yok"]
+    # Linkten aç: klavyeyle yazılan kullanıcı adı → profil linki
+    pu = social.profile_url
+    assert pu("tiktok", "@biri") == "https://www.tiktok.com/@biri" and pu("youtube", "kanal").endswith("/@kanal")
+    assert pu("reddit", "u/ad") == "https://www.reddit.com/user/ad/" and pu("reddit", "pics").endswith("/r/pics/")
+    assert pu("instagram", "a b") is None and pu("instagram", "") is None
+    assert pi(pu("instagram", "@biri"))["user"] == "@biri"
+    from kamug import updater
+    assert updater.is_newer("v3.10", "3.9") and not updater.is_newer("3.4", "3.4.0") and not updater.is_newer("x", "1")
+    r = updater.parse_release({"tag_name": "v4.0.1", "body": "**Full Changelog**: https://x", "assets": [
+        {"name": "kamug-setup-4.0.1.exe", "size": 9, "digest": "sha256:AB", "browser_download_url": "u"}]})
+    assert r["version"] == "4.0.1" and r["notes"] == "" and r["setup"]["sha256"] == "ab" and r["portable"] is None
+    assert updater.parse_release({"tag_name": "v5", "draft": True}) is None
+    a = updater.install_args(os.path.join(TMP, "kamug-setup.exe"))
+    assert "/SILENT" in a and "/kamugrelaunch=1" in a and ("/CURRENTUSER" in a or "/ALLUSERS" in a)
 
 
 @check("indirmeden izle: yt-dlp çıktısı, VLC seçenekleri, akış öğesi, yeni düğmenin yeri")
@@ -1089,6 +1177,7 @@ def gui_tests(done):
         prefs.data["yt_enabled"] = False
         w.apply_personalization()
 
+
     @step(10, "transkript paneli: varsayılan kapalı, açılınca düğme ve panel")
     def _():
         from kamug import transcript as tr
@@ -1163,6 +1252,99 @@ def gui_tests(done):
         assert w.right.currentWidget() is w.sidebar
         prefs.data["transcript_enabled"] = False
         w.apply_personalization()
+
+    @step(10, "profil ızgarası: sahte yt-dlp ile TikTok profili listeleniyor (yerel küçük resimler)")
+    def _():
+        from pathlib import Path
+        from kamug import social, ytdl
+        from kamug import profile_dialog as pd
+        img = Path(M("image.png")).as_uri()
+        stub = os.path.join(TMP, "fake_profile.py")
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write("import json, sys\nsys.stdout.reconfigure(encoding='utf-8')\n"
+                    "a, b = int(sys.argv[1]), int(sys.argv[2])\n"
+                    "for i in range(a, min(b, 37) + 1):\n"
+                    f"    print('kamug-item ' + json.dumps({{'id': str(i), 'title': f'Gönderi {{i}}', "
+                    f"'url': f'https://www.tiktok.com/@biri/video/{{i}}', 'duration': 15, 'view_count': i * 1000, "
+                    f"'thumbnail': {img!r}}}), flush=True)\n"
+                    "print('kamug-head ' + json.dumps({'uploader': 'Biri', 'channel_follower_count': 4200}))\n")
+        social.profile_command = lambda url, a, b, cookies="": [sys.executable, stub, str(a), str(b)]
+        ytdl.installed = lambda tool="yt-dlp": True
+        ytdl.gallery_needs_update = lambda: False
+        pd.WEB_THUMB_DIR = os.path.join(TMP, "web_thumbs")
+        d = pd.ProfileDialog(w, "https://www.tiktok.com/@biri")
+        d.move(-3000, -3000)
+        d.show()
+        state["pf"] = d
+
+    @step(2500, "profil ızgarası: ilk sayfa ve başlık yüklendi")
+    def _():
+        d = state["pf"]
+        assert len(d.items) >= 30 and d.lbl_name.text() == "Biri", (len(d.items), d.lbl_name.text())
+        d.load_more()                       # ikinci sayfa (son: 7 öğe)
+        d.grid.viewport().grab()            # ekran dışındaki pencere çizilmiyor: ızgarayı bir kez çizdir
+        assert abs(d.aspect() - 3 / 4) < 1e-6
+
+    @step(2000, "profil ızgarası: ikinci sayfa geldi; seç ve yalnızca ses indir")
+    def _():
+        d = state["pf"]
+        state["pf_n"] = len(d.items)
+        d._clicked(d.grid.item(0))
+        d._clicked(d.grid.item(2))
+        assert [it["id"] for it in d._selected()] == ["1", "3"] and "(2)" in d.btn_go.text()
+        d.cmb_mode.setCurrentIndex(d.cmb_mode.findData("audio"))
+        seen = {}
+        from kamug import ytdl
+        old = ytdl.download_command
+        ytdl.download_command = lambda *a, **kw: (seen.setdefault("content", kw.get("content")), old(*a, **kw))[1]
+        state["pf_restore"] = lambda: setattr(ytdl, "download_command", old)
+        state["pf_seen"] = seen
+        d._go()
+        assert d.downloading and len(d.jobs) == 2
+
+    @step(3000, "profil ızgarası: iki gönderi indi (yalnızca ses), seçim temizlendi")
+    def _():
+        d = state["pf"]
+        state["pf_restore"]()
+        assert any(pm is not None and not pm.isNull() for pm in d.thumbs.pix.values()), "küçük resim yok"
+        assert os.listdir(os.path.join(TMP, "web_thumbs")), "küçük resim önbelleği yok"
+        assert state["pf_n"] == 37 and not d.more, (state["pf_n"], d.more)
+        assert state["pf_seen"].get("content") == "audio", state["pf_seen"]
+        assert not d.downloading and [d.items[i]["state"] for i in (0, 2)] == ["done", "done"], \
+            [it.get("state") for it in d.items[:3]]
+        assert not d._selected() and "2" in d.lbl_status.text(), d.lbl_status.text()
+        d.close()
+
+    @step(10, "collage önizlemesi: fotoğraflar + müzik, ‹ › gezinme (sahte gallery-dl)")
+    def _():
+        import json
+        from pathlib import Path
+        from kamug import social
+        from kamug.profile_dialog import PostDialog
+        img = Path(M("image.png")).as_uri()
+        data = [[3, img, {"id": "7", "extension": "png", "description": "Collage"}] for _i in range(3)]
+        data.append([3, Path(M("song.mp3")).as_uri() if os.path.exists(M("song.mp3")) else "https://t/a.mp3",
+                     {"id": "7", "extension": "mp3"}])
+        js = os.path.join(TMP, "post.json")
+        with open(js, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        social.post_files_command = lambda url, cookies="": [sys.executable, "-c",
+                                                             f"print(open({js!r}, encoding='utf-8').read())"]
+        d = PostDialog(w, "https://www.tiktok.com/@biri/photo/7")
+        d.move(-3000, -3000)
+        d.show()
+        state["post"] = d
+
+    @step(1500, "collage önizlemesi: 3 fotoğraf, müzik var, fotoğraf yüklendi")
+    def _():
+        d = state["post"]
+        assert len(d.photos) == 3 and d.music, (d.photos, d.music)
+        assert d.lbl_count.text() == "1 / 3" and d.btn_music.isEnabled() and d.btn_dl["music"].isVisibleTo(d)
+        assert d.images.get(0) is not None and not d.images[0].isNull(), d.images
+        d.show_index(2)
+        assert d.lbl_count.text() == "3 / 3" and not d.btn_next.isEnabled()
+        assert d.lbl_title.text() == "Collage", d.lbl_title.text()
+        d.close()
 
     @step(10, "dizi penceresine dönüş")
     def _():
@@ -1335,6 +1517,24 @@ def gui_tests(done):
         tb.apply_style()
         assert tb.height() == tb.HEIGHT and tb.btn_close.isVisible() and not w.statusbar.isVisible()
 
+    @step(10, "güncelleme: yeni sürüm bulununca başlık çubuğunda düğme, pencere; kaynaktan çalışırken kapalı")
+    def _():
+        from kamug import updater
+        from kamug.update_dialog import UpdateDialog
+        tb = w.titlebar
+        assert not updater.enabled() and not tb.btn_update.isVisible()        # kaynaktan: denetim yok
+        info = updater.parse_release({"tag_name": "v99.0", "body": "- yeni", "html_url": "https://x/r", "assets": [
+            {"name": "kamug-setup-99.0.exe", "size": 5, "browser_download_url": "https://x/s.exe"}]})
+        w.updater.info = info
+        w.updater.found.emit(info)
+        app.processEvents()
+        assert tb.btn_update.isVisible() and "99.0" in tb.btn_update.toolTip()
+        d = UpdateDialog(w, info)
+        assert d.asset is None                    # kurulum klasöründen çalışmıyor: indirme sayfası önerilir
+        d._skip()
+        assert prefs.get("update_skip") == "99.0" and not tb.btn_update.isVisible()
+        prefs.set("update_skip", "")
+
     @step(10, "arka planda hazır bekleme: kapatınca gizlenir, uyanınca dosya açılır, tepsi simgesi")
     def _():
         from kamug import background
@@ -1404,6 +1604,6 @@ if __name__ == "__main__":
         pass
     if "--no-gui" in sys.argv:
         finish()
-    QTimer.singleShot(60000, lambda: (results.append((False, "zaman aşımı", 0, "")), finish()))
+    QTimer.singleShot(90000, lambda: (results.append((False, "zaman aşımı", 0, "")), finish()))
     gui_tests(finish)
     app.exec()

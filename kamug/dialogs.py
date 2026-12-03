@@ -71,6 +71,7 @@ LAYOUT_LABELS = {
         "open_folder": ("Klasör aç", "Open folder"), "theme": ("Karanlık/aydınlık tema", "Dark/light theme"),
         "download": ("Linkten indir (Tercihler › Dosyalar'da açıksa)", "Download from link (when enabled in Preferences › Files)"),
         "pin": ("Her zaman üstte", "Always on top"), "panel": ("Yan paneli aç/kapat", "Toggle side panel"),
+        "update": ("Güncelleme (yalnızca yeni sürüm varken)", "Update (only when a new version is out)"),
     },
     "player": {
         "prev": ("Önceki", "Previous"), "play": ("Oynat / duraklat (her zaman görünür)", "Play / pause (always shown)"),
@@ -300,6 +301,54 @@ class PreferencesDialog(ThemedDialog):
                            t("single_instance_desc")))
         lay.addWidget(_row(t("background_ready"), self._toggle("background_ready", self._background_changed),
                            t("background_ready_desc")))
+        lay.addWidget(_row(t("up_check"), self._toggle("update_check", default=True), t("up_check_desc")))
+        b = QPushButton(t("up_check_now"))
+        b.setObjectName("Pill")
+        b.setFixedHeight(32)
+        b.clicked.connect(self._check_update)
+        self.lbl_update = QLabel(f"kamug {__version__}")
+        self.lbl_update.setObjectName("Secondary")
+        self.lbl_update.setWordWrap(True)
+        lay.addWidget(_row(t("up_check_now"), b))
+        lay.addWidget(self.lbl_update)
+
+    def _check_update(self):
+        from . import updater
+        if not updater.enabled():
+            self.lbl_update.setText(t("up_source"))
+            return
+        ch = self.win.updater
+        self.lbl_update.setText(t("up_checking"))
+
+        def found(info):
+            self.lbl_update.setText(t("up_ready", v=info["version"]))
+            self.win.show_update()          # başlık çubuğu düğmesi pencerenin kendi found bağlantısıyla açılır
+
+        def latest(v):
+            self.lbl_update.setText(t("up_latest", v=v))
+
+        def failed(err):
+            self.lbl_update.setText(t("up_check_failed", err=err))
+        # yalnızca bu denetimin sonucu bu pencereye yazılsın
+        conns = []
+
+        def once(fn):
+            def h(*a):
+                for sig, c in conns:
+                    try:
+                        sig.disconnect(c)
+                    except TypeError:
+                        pass
+                try:
+                    fn(*a)
+                except RuntimeError:            # Tercihler bu arada kapandıysa
+                    pass
+            return h
+        for sig, fn in ((ch.found, found), (ch.latest, latest), (ch.failed, failed)):
+            h = once(fn)
+            sig.connect(h)
+            conns.append((sig, h))
+        ch.check(manual=True)
 
     def _background_changed(self, on):
         from . import background

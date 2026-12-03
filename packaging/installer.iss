@@ -219,8 +219,17 @@ Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.gltf\ShellEx\{{e357
 Filename: "ms-settings:defaultapps?registeredAppUser=kamug"; Description: "{cm:RunDefaults}"; Flags: shellexec nowait postinstall skipifsilent; Check: AnyAssoc and not IsAdminInstallMode
 Filename: "ms-settings:defaultapps?registeredAppMachine=kamug"; Description: "{cm:RunDefaults}"; Flags: shellexec nowait postinstall skipifsilent; Check: AnyAssoc and IsAdminInstallMode
 Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Uygulama içi güncelleme (kamug/updater.py) sessiz kurar: bitince kamug kullanıcının kendi yetkisiyle yeniden açılır
+Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
 
 [Code]
+// ---------------------------------------------------------------- uygulama içi güncelleme
+// kamug/updater.py kurulumu /SILENT ... /kamugrelaunch=1 ile başlatır.
+function RelaunchAfterUpdate(): Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:kamugrelaunch|0}') = '1');
+end;
+
 // ---------------------------------------------------------------- Gezgin'in kilitlediği küçük resim DLL'i
 // KamugThumbs.dll Gezgin'in içinde çalışır (DisableProcessIsolation), bu yüzden üstüne yazılamaz ve silinemez.
 // Ama Windows kullanımdaki bir dosyanın ADININ değiştirilmesine izin verir: eskisini "KamugThumbs.dll.N.old"

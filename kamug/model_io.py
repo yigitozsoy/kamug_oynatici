@@ -913,8 +913,271 @@ def load_3mf(path):
     for oid, M in (build or [(k, np.eye(4)) for k in objects]):
         emit(oid, M)
     if not parts:
+        # Dilimlenmiş dosya (.gcode.3mf): ağ yok, yazıcı yolu (G-code) çizilir
+        gcodes = sorted((n for n in z.namelist() if n.lower().endswith(".gcode")), key=_plate_no)
+        if gcodes:
+            return _load_sliced_3mf(z, gcodes)
         raise ModelError("3mf")
     return parts, nverts[0]
+
+
+# ------------------------------------------------------------------ G-code (dilimlenmiş 3MF)
+# Dilimleyicinin önizlemesi gibi: yalnızca baskı (ekstrüzyon) hareketleri, her çizgi üstü düz, iki yanı
+# dik bir şerit (6 üçgen). Boşta gezinme, geri çekme ve başlangıç kodu (purge çizgisi, "Custom") çizilmez.
+_GC_SKIP_FEATURES = ("custom",)
+
+
+def _plate_no(name):
+    m = re.search(r"(\d+)\.gcode$", name, re.I)
+    return int(m.group(1)) if m else 0
+
+
+def _hex_rgb(s):
+    s = (s or "").strip().lstrip("#")
+    try:
+        return tuple(int(s[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    except ValueError:
+        return DEFAULT_COLOR[:3]
+
+
+def _sliced_colors(z):
+    """Filament renkleri (0'dan başlayan sırayla) ve tek filament kullanıldıysa onun sırası."""
+    colors, used = [], []
+    try:
+        import json
+        cfg = json.loads(z.read("Metadata/project_settings.config"))
+        colors = [_hex_rgb(c) for c in cfg.get("filament_colour") or []]
+    except (KeyError, ValueError):
+        pass
+    try:
+        info = z.read("Metadata/slice_info.config").decode("utf-8", "replace")
+        for m in re.finditer(r"<filament\b[^>]*>", info):
+            fid = re.search(r'\bid="(\d+)"', m.group(0))
+            col = re.search(r'\bcolor="([^"]*)"', m.group(0))
+            if fid:
+                k = int(fid.group(1)) - 1
+                used.append(k)
+                if col:
+                    while len(colors) <= k:
+                        colors.append(DEFAULT_COLOR[:3])
+                    colors[k] = _hex_rgb(col.group(1))
+    except KeyError:
+        pass
+    return colors, (used[0] if used else 0)
+
+
+def parse_gcode(text, first_tool=0):
+    """G-code → baskı çizgileri: (başlangıç Nx3, bitiş Nx3, genişlik N, yükseklik N, filament N).
+    G0/G1 düz, G2/G3 yay (I/J), G90/G91, M82/M83, G92; Bambu'nun `M620 S<n>A` / `T<n>` filament değişimi."""
+    import math
+    x = y = z = e = 0.0
+    abs_xyz, abs_e = True, False
+    width, height, tool = 0.42, 0.2, first_tool
+    skip = False
+    segs = []        # (x0, y0, x1, y1, z, w, h, tool) — düz liste, sonunda numpy'ye
+    add = segs.extend
+    for line in text.splitlines():
+        if not line:
+            continue
+        c = line[0]
+        if c == ";":
+            if line.startswith("; FEATURE:"):
+                skip = line[10:].strip().lower() in _GC_SKIP_FEATURES
+            elif line.startswith("; LINE_WIDTH:") or line.startswith(";WIDTH:"):
+                try:
+                    width = float(line.split(":", 1)[1])
+                except ValueError:
+                    pass
+            elif line.startswith("; LAYER_HEIGHT:") or line.startswith(";HEIGHT:"):
+                try:
+                    height = float(line.split(":", 1)[1])
+                except ValueError:
+                    pass
+            elif line.startswith(";TYPE:"):          # PrusaSlicer / Cura biçimi
+                skip = line[6:].strip().lower() in _GC_SKIP_FEATURES
+            continue
+        if c == "G":
+            k = line.find(";")
+            words = (line[:k] if k >= 0 else line).split()
+            cmd = words[0]
+            if cmd in ("G1", "G0", "G2", "G3"):
+                nx, ny, nz, de = x, y, z, 0.0
+                ci = cj = 0.0
+                for w in words[1:]:
+                    a = w[0]
+                    try:
+                        v = float(w[1:])
+                    except ValueError:
+                        continue
+                    if a == "X":
+                        nx = v if abs_xyz else x + v
+                    elif a == "Y":
+                        ny = v if abs_xyz else y + v
+                    elif a == "Z":
+                        nz = v if abs_xyz else z + v
+                    elif a == "E":
+                        de = v if not abs_e else v - e
+                        if abs_e:
+                            e = v
+                    elif a == "I":
+                        ci = v
+                    elif a == "J":
+                        cj = v
+                if de > 0 and not skip and (nx != x or ny != y):
+                    z = nz           # vazo kipinde Z çizerken de artar
+                    if cmd in ("G2", "G3") and (ci or cj):
+                        cx, cy = x + ci, y + cj
+                        r = math.hypot(ci, cj)
+                        a0 = math.atan2(y - cy, x - cx)
+                        a1 = math.atan2(ny - cy, nx - cx)
+                        if cmd == "G2":      # saat yönü
+                            if a1 >= a0:
+                                a1 -= 2 * math.pi
+                        elif a1 <= a0:
+                            a1 += 2 * math.pi
+                        # adım: yaydan sapma en çok 0,05 mm
+                        step = 2 * math.acos(max(-1.0, 1 - 0.05 / r)) if r > 0.05 else math.pi
+                        n = max(1, min(48, int(abs(a1 - a0) / step) + 1))
+                        px, py = x, y
+                        for s in range(1, n + 1):
+                            if s == n:
+                                qx, qy = nx, ny
+                            else:
+                                t = a0 + (a1 - a0) * s / n
+                                qx, qy = cx + r * math.cos(t), cy + r * math.sin(t)
+                            add((px, py, qx, qy, z, width, height, tool))
+                            px, py = qx, qy
+                    else:
+                        add((x, y, nx, ny, z, width, height, tool))
+                x, y, z = nx, ny, nz
+            elif cmd == "G90":
+                abs_xyz = True
+            elif cmd == "G91":
+                abs_xyz = False
+            elif cmd == "G92":
+                for w in words[1:]:
+                    try:
+                        v = float(w[1:])
+                    except ValueError:
+                        continue
+                    if w[0] == "E":
+                        e = v
+                    elif w[0] == "X":
+                        x = v
+                    elif w[0] == "Y":
+                        y = v
+                    elif w[0] == "Z":
+                        z = v
+            continue
+        if c == "M":
+            if line.startswith("M83"):
+                abs_e = False
+            elif line.startswith("M82"):
+                abs_e = True
+            elif line.startswith("M620 S") and "A" in line:
+                try:
+                    n = int(line[6:line.index("A")])
+                    if n < 255:
+                        tool = n
+                except ValueError:
+                    pass
+            continue
+        if c == "T" and len(line) > 1 and line[1].isdigit():
+            try:
+                n = int(line[1:].split()[0])
+                if n < 255:          # T255 / T1000 vb. Bambu'nun özel komutları
+                    tool = n
+            except ValueError:
+                pass
+    if not segs:
+        return None
+    a = np.array(segs, dtype=np.float64).reshape(-1, 8)
+    return a[:, 0:2], a[:, 2:4], a[:, 4], a[:, 5], a[:, 6], a[:, 7].astype(np.int64)
+
+
+def _merge_collinear(p0, p1, z, w, h, tl, tol=0.02):
+    """Ardışık, aynı doğrultudaki (yay parçaları, bölünmüş çizgiler) kısa çizgileri birleştirir."""
+    n = len(p0)
+    if n < 2:
+        return p0, p1, z, w, h, tl
+    d = p1 - p0
+    ln = np.hypot(d[:, 0], d[:, 1])
+    ln[ln == 0] = 1.0
+    u = d / ln[:, None]
+    # i, i-1'in devamıysa (uç uca, aynı katman/genişlik/filament, yön farkı küçük) birleştir
+    cont = np.zeros(n, dtype=bool)
+    cont[1:] = ((np.abs(p0[1:] - p1[:-1]).max(axis=1) < 1e-6) & (z[1:] == z[:-1]) & (tl[1:] == tl[:-1])
+                & (np.abs(w[1:] - w[:-1]) < 1e-6) & ((u[1:] * u[:-1]).sum(axis=1) > 1 - tol * tol / 2)
+                & (np.abs(u[1:, 0] * u[:-1, 1] - u[1:, 1] * u[:-1, 0]) < tol))
+    start = np.flatnonzero(~cont)
+    end = np.r_[start[1:], n] - 1
+    return p0[start], p1[end], z[start], w[start], h[start], tl[start]
+
+
+def _toolpath_parts(p0, p1, z, w, h, tl, colors, offset=(0.0, 0.0)):
+    """Çizgileri üstü düz, yanları dik şeritlere (6 üçgen) çevirir; filament başına bir Part."""
+    p0, p1, z, w, h, tl = _merge_collinear(p0, p1, z, w, h, tl)
+    d = p1 - p0
+    ln = np.hypot(d[:, 0], d[:, 1])
+    keep = ln > 1e-4
+    p0, p1, z, w, h, tl, d, ln = p0[keep], p1[keep], z[keep], w[keep], h[keep], tl[keep], d[keep], ln[keep]
+    n = np.stack([-d[:, 1], d[:, 0]], axis=1) / ln[:, None] * (w / 2)[:, None]   # sola dik, yarım genişlik
+    ox, oy = offset
+    parts = []
+    for t in np.unique(tl):
+        s = tl == t
+        a0, a1, nn, zz, hh = p0[s], p1[s], n[s], z[s], h[s]
+        m = len(a0)
+
+        def P(base, side, zv):
+            out = np.empty((m, 3), dtype=np.float32)
+            out[:, 0] = base[:, 0] + side * nn[:, 0] + ox
+            out[:, 1] = base[:, 1] + side * nn[:, 1] + oy
+            out[:, 2] = zv
+            return out
+        # Çatı (Λ) kesiti: ortada sırt (katmanın üstü), iki yanda saçak (katmanın altı). Yumuşak normallerle
+        # boru gibi görünür; üst üste katmanlar boşluksuz duvar olur. Çizgi başına 4 üçgen.
+        zb = zz - hh
+        C0, C1 = P(a0, 0, zz), P(a1, 0, zz)
+        L0, L1, R0, R1 = P(a0, 1, zb), P(a1, 1, zb), P(a0, -1, zb), P(a1, -1, zb)
+        # dışa bakan (saat yönünün tersi) sarım: sol yamaç, sağ yamaç
+        tri = np.stack([C0, C1, L1, C0, L1, L0,
+                        C0, R1, C1, C0, R0, R1], axis=1).reshape(-1, 3)
+        side = np.zeros((m, 3), dtype=np.float32)
+        side[:, :2] = nn / (np.linalg.norm(nn, axis=1, keepdims=True) + 1e-12)
+        up = np.zeros((m, 3), dtype=np.float32)
+        up[:, 2] = 1.0
+        sl, sr = side * 0.9, -side * 0.9
+        sl[:, 2] = sr[:, 2] = 0.15
+        nrm = np.stack([up, up, sl, up, sl, sl,
+                        up, sr, up, up, sr, sr], axis=1).reshape(-1, 3)
+        k = int(t)
+        col = colors[k] if 0 <= k < len(colors) else DEFAULT_COLOR[:3]
+        if max(col) < 0.3:      # siyah filament koyu zeminde görünmez: dilimleyiciler gibi koyu griye aç
+            col = tuple(0.3 + c * 0.7 for c in col)
+        parts.append(Part(tri, nrm=nrm, color=(*col, 1.0)))
+    return parts, sum(len(p.pos) for p in parts)
+
+
+def _load_sliced_3mf(z, gcodes):
+    colors, first = _sliced_colors(z)
+    parts, nv, x_off = [], 0, 0.0
+    for name in gcodes:
+        res = parse_gcode(z.read(name).decode("utf-8", "replace"), first)
+        if res is None:
+            continue
+        p0, p1, zz, w, h, tl = res
+        # Birden çok tabla: yan yana dizilir (hepsi aynı yazıcı koordinatlarında)
+        lo = min(p0[:, 0].min(), p1[:, 0].min())
+        hi = max(p0[:, 0].max(), p1[:, 0].max())
+        off = x_off - lo if parts else 0.0
+        ps, n = _toolpath_parts(p0, p1, zz, w, h, tl, colors, (off, 0.0))
+        parts += ps
+        nv += n
+        x_off = hi + off + 20.0
+    if not parts:
+        raise ModelError("3mf")
+    return parts, nv
 
 
 def _3mf_mat(s):

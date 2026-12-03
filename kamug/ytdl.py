@@ -280,6 +280,10 @@ def parse_line(line):
 def error_hint(text):
     """Bilinen hatalar için i18n anahtarı: oturum gerekiyor / tarayıcı çerezleri okunamadı."""
     low = (text or "").lower()
+    if "cookie" in low and "permission denied" in low:
+        return "yt_cookie_locked"           # Chrome / Edge açıkken çerez dosyası kilitli
+    if "blocked by network security" in low or "requested user could not be found" in low:
+        return "yt_need_login"              # Reddit / Instagram girişsiz isteği reddediyor
     if blocked(text):
         return "yt_blocked"
     if any(k in low for k in ("cookie", "dpapi", "decrypt")) and ("could not" in low or "failed" in low):
@@ -316,7 +320,7 @@ def photo_candidate(text):
     return any(k in low for k in _NO_VIDEO) and not blocked(text)
 
 
-def gallery_command(url, folder, cookies=""):
+def gallery_command(url, folder, cookies="", content="all"):
     """Gönderideki tüm fotoğraf (ve varsa video) dosyaları folder içine. İnen her dosyanın yolu stdout'a bir satır
     olarak yazılır ("# yol" = zaten vardı)."""
     cmd = [gallery_path(), "-D", folder, "--no-mtime", "-o", "output.mode=pipe", "-o", "output.skip=true",
@@ -324,7 +328,8 @@ def gallery_command(url, folder, cookies=""):
            "-f", "{category}_{tweet_id|post_id|id}{num:?_//>02}.{extension}"]
     if cookies:
         cmd += ["--cookies", cookies] if cookies.lower().endswith(".txt") else ["--cookies-from-browser", cookies]
-    return cmd + ["--", url]
+    from .social import gallery_content_args
+    return cmd + gallery_content_args(content) + ["--", url]
 
 
 def parse_gallery_line(line):
