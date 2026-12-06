@@ -19,6 +19,10 @@ UsePreviousAppDir=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+; Dosya tarihleri UTC saklansın. Varsayılan "yerel saat": GitHub'da (UTC) derlenen kurulum Türkiye'de tarihleri
+; 3 saat kaydırıyordu; VLC eklenti önbelleği (plugins.dat) tarih tutmayınca geçersiz sayılıyor, libvlc_new 339
+; eklentiyi tek tek açıyordu (Defender taramasıyla ~15 sn açılış). Yerel derlemede de doğru çalışır.
+TimeStampsInUTC=yes
 ; kamug-export komutu için PATH değişince açık pencerelere haber verilsin
 ChangesEnvironment=yes
 PrivilegesRequiredOverridesAllowed=dialog

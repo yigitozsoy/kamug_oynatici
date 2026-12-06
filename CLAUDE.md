@@ -1,5 +1,5 @@
 > **Ortak hafıza:** Çalışma tarzı, tasarım zevki ve iş akışı kuralları `C:\Users\yigit\Documents\bilig\AGENTS.md` dosyasında (tek kaynak, tüm hesaplar ve Gemini için).
-> İşe başlarken onu ve `C:\Users\yigit\Documents\bilig\20 Projeler\kamug\DEVIR.md` dosyasını oku; kullanıcı "devret" deyince DEVIR.md'nin en üstüne kayıt ekle.
+> İşe başlarken onu ve `C:\Users\yigit\Documents\bilig\20 Projeler\Uygulamalar\kamug\DEVIR.md` dosyasını oku; kullanıcı "devret" deyince DEVIR.md'nin en üstüne kayıt ekle.
 > Uygulamalar `C:\Users\yigit\OneDrive\Desktop\apps\<ad>` altında.
 
 # kamug — Claude için proje notları
@@ -194,6 +194,11 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
 - **Donmuş (PyInstaller) exe:** VLC `<exe>\vlc\` içine gömülü; önce oraya, sonra Program Files VLC'ye bakılır.
   build.ps1 gömülü eklentiler için `vlc-cache-gen.exe` ile `plugins.dat` üretir; o olmadan VLC her açılışta ~350
   eklenti DLL'sini yükler (yeni kurulumda Defender yüzünden ilk açılış çok yavaş, 3.0.0'da böyleydi).
+  plugins.dat her eklentinin **tarih + boyutunu** tutar; tarih tutmazsa "stale plugins cache" deyip yok sayar.
+  installer.iss'te `TimeStampsInUTC=yes` bu yüzden şart: yoksa GitHub'da (UTC) derlenen kurulum Türkiye'de
+  tarihleri 3 saat kaydırıyor, 339 eklenti eskimiş sayılıyor, `libvlc_new` soğukken ~15 sn sürüyordu (3.5'e kadar
+  bilgisayar uzun süre boşta kaldıktan sonraki ilk açılış). Denetim: `vlc.Instance(["--verbose=2", "--file-logging",
+  "--logfile=..."])` günlüğünde "stale" satırı olmamalı. Açılış süreleri `%LOCALAPPDATA%\kamug\startup.log`'da.
 - **3D (3.0):** `ModelViewer` ilk modelde oluşturulur (PAGE_MODEL = 4, `model_host` içinde). Alttaki kontrol
   satırı resim satırıyla ortak (`overlay.set_model_mode`): slayt düğmesi = otomatik döndür, sığdır = görünümü
   sıfırla, döndür = modeli çevir. **QOpenGLWidget KULLANMA:** ana pencereye ilk eklenince Qt bütün pencereyi
