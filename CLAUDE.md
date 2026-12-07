@@ -335,6 +335,17 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   ssInstall'da kilitli DLL'in adını `KamugThumbs.dll.N.old` yapıp yenisini yazar (`MoveAsideThumbDll`). Kullanıcının bilgisayarında
   test için `build\thumbnail\KamugThumbs.dll` HKCU'ya kayıtlı (2026-11-12); kurulum bunu kurulum klasörüne çevirir.
 
+- **Windows'un kendi türleri (2026-12-07):** kullanıcı Varsayılan uygulamalar'da her şeyi kamug yapınca bir güncelleyicinin
+  `.msp` (Windows Installer yaması) dosyası kamug'da "görsel" diye açıldı. `formats.NO_ASSOC_EXT` (.msp) kurulumda hiç
+  kaydedilmez (make_meta `ordered`); kurulu exe açılışta `shell.release_system_types()` kamug'u gösteren HKCU sınıf
+  varsayılanını, OpenWithProgids'i ve UserChoice/UserChoiceLatest'i siler (başka uygulamanın seçimine dokunmaz).
+  `formats.foreign_file` içeriğe bakar (OLE/MZ başlığı, .msp'de DanM/LinS dışı, metin .ts = TypeScript, ikili .obj = COFF);
+  `app.main` ve `open_paths` böyle dosyaları `shell.open_with_system` ile (HKLM ProgID'si, ShellExecuteEx lpClass;
+  yoksa "Birlikte aç") geri verir, başka dosya yoksa kamug hiç açılmaz.
+  **İnternetten inen medyada uyarı:** Tercihler › Dosyalar anahtarı (`shell.set_media_trusted`) HKCU
+  `Policies\Associations\LowRiskFileTypes`'a medya uzantılarını ekler/çıkarır (SVG/EPS/SWF/.ts/.obj/.msp hariç; listede
+  başkalarının türleri korunur). kamug tercihi değil, Windows ayarı: anahtar kayıt defterini okur.
+  Smoke test kayıt defterini `Software\kamug_smoke_test` + uydurma uzantıyla dener, gerçek ayarlara dokunmaz.
 - **Uygulama içi güncelleme (updater.py, update_dialog.py; `update_check` varsayılan açık):** yalnızca donmuş exe'de
   (`KAMUG_UPDATE_TEST` deneme için). Açılıştan 15 sn sonra, 20 saatte bir `releases/latest` (~5 KB, kimliksiz API) sorulur;
   yeni sürüm → başlık çubuğunda `update` düğmesi (kişiselleştirmede, yalnızca sürüm varken görünür) + OSD. Pencere:

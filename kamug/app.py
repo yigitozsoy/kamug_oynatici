@@ -136,6 +136,18 @@ def main():
         pass
 
     paths = [a for a in sys.argv[1:] if not a.startswith("--")]
+    # Medya olmayan dosya (ör. güncelleyicinin .msp kurulum yaması, TypeScript .ts): tür kamug'a bağlı olsa da
+    # Windows'un asıl programına geri verilir; başka dosya yoksa kamug hiç açılmaz.
+    if paths:
+        from .formats import foreign_file
+        foreign = [p for p in paths if os.path.isfile(p) and foreign_file(p)]
+        if foreign:
+            from .shell import open_with_system
+            for p in foreign:
+                open_with_system(p)
+            paths = [p for p in paths if p not in foreign]
+            if not paths:
+                return 0
     start_ms = _parse_at(sys.argv[1:])
     from . import background
     hidden = background.ARG in sys.argv and not paths
@@ -184,8 +196,9 @@ def main():
     if getattr(sys, "frozen", False):
         def _repair():
             try:
-                from .shell import repair_file_types
+                from .shell import repair_file_types, release_system_types
                 repair_file_types()
+                release_system_types()      # .msp gibi Windows'un kendi türleri kamug'a bağlı kalmasın
             except Exception:
                 pass
         QTimer.singleShot(3000, _repair)

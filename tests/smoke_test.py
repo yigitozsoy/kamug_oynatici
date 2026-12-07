@@ -507,6 +507,85 @@ def _social_core():
     assert "/SILENT" in a and "/kamugrelaunch=1" in a and ("/CURRENTUSER" in a or "/ALLUSERS" in a)
 
 
+@check("Windows'un kendi türleri: .msp kaydedilmez, medya olmayan dosya asıl programına gider, uyarı listesi")
+def _system_types():
+    import winreg
+    from kamug import formats, shell
+    d = tempfile.mkdtemp(dir=TMP)
+
+    def f(name, data):
+        p = os.path.join(d, name)
+        with open(p, "wb") as fh:
+            fh.write(data)
+        return p
+    ole = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600
+    assert formats.foreign_file(f("yama.msp", ole))                       # Windows Installer yaması
+    assert not formats.foreign_file(f("resim.msp", b"DanM" + b"\0" * 60))  # gerçek Paint resmi
+    assert formats.foreign_file(f("kod.ts", b"import x from './y';\nexport const a = 1;\n"))
+    assert not formats.foreign_file(f("video.ts", bytes([0x47, 0x40, 0, 0x10]) + bytes(range(256)) * 3))
+    assert formats.foreign_file(f("nesne.obj", b"\x64\x86\x03\x00" + b"\0" * 200))
+    assert not formats.foreign_file(f("model.obj", b"# kamug\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"))
+    assert formats.foreign_file(f("sahte.mp4", b"MZ\x90\0" + b"\0" * 100))
+    assert not formats.foreign_file(f("gercek.png", b"\x89PNG\r\n\x1a\n" + b"\0" * 50))
+    assert not formats.foreign_file(os.path.join(d, "yok.png")) and not formats.foreign_file(f("a.txt", ole))
+    assert shell._system_progid(".msp") in (None, "Msi.Patch")            # yalnızca okur
+    # kurulumun dosya türü listesinde .msp yok
+    sys.path.insert(0, os.path.join(ROOT, "packaging"))
+    import make_meta
+    assert ".msp" not in make_meta.ordered(formats.IMAGE_EXT) and ".png" in make_meta.ordered(formats.IMAGE_EXT)
+    # kayıt defteri: gerçek ayarlara dokunmadan, test anahtarları ve uydurma bir uzantıyla
+    base = r"Software\kamug_smoke_test"
+    old = (shell._FILE_EXTS, shell._ASSOC_POLICY)
+    shell._FILE_EXTS, shell._ASSOC_POLICY = base + r"\FileExts", base + r"\Assoc"
+    ext = ".kamugsmoketest"
+    H = winreg.HKEY_CURRENT_USER
+    try:
+        with winreg.CreateKey(H, rf"Software\Classes\{ext}") as k:
+            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "gamma.image")
+        with winreg.CreateKey(H, rf"Software\Classes\{ext}\OpenWithProgids") as k:
+            winreg.SetValueEx(k, "gamma.image", 0, winreg.REG_SZ, "")
+            winreg.SetValueEx(k, "baska.uygulama", 0, winreg.REG_SZ, "")
+        with winreg.CreateKey(H, rf"{shell._FILE_EXTS}\{ext}\UserChoice") as k:
+            winreg.SetValueEx(k, "ProgId", 0, winreg.REG_SZ, "gamma.image")
+        with winreg.CreateKey(H, rf"{shell._FILE_EXTS}\{ext}\UserChoiceLatest\ProgId") as k:
+            winreg.SetValueEx(k, "ProgId", 0, winreg.REG_SZ, "gamma.image")
+        assert shell.release_system_types([ext])
+        with winreg.OpenKey(H, rf"Software\Classes\{ext}\OpenWithProgids") as k:
+            names = [winreg.EnumValue(k, i)[0] for i in range(winreg.QueryInfoKey(k)[1])]
+        assert names == ["baska.uygulama"], names                          # başkasınınkine dokunulmaz
+        for sub in (rf"Software\Classes\{ext}", ):
+            with winreg.OpenKey(H, sub) as k:
+                try:
+                    winreg.QueryValueEx(k, "")
+                    raise AssertionError("varsayılan değer silinmedi")
+                except FileNotFoundError:
+                    pass
+        for sub in ("UserChoice", "UserChoiceLatest"):
+            try:
+                winreg.OpenKey(H, rf"{shell._FILE_EXTS}\{ext}\{sub}").Close()
+                raise AssertionError(sub + " silinmedi")
+            except FileNotFoundError:
+                pass
+        assert not shell.release_system_types([ext])                       # ikinci kez: değişiklik yok
+        # başka uygulamaya bağlı seçim korunur
+        with winreg.CreateKey(H, rf"{shell._FILE_EXTS}\{ext}\UserChoice") as k:
+            winreg.SetValueEx(k, "ProgId", 0, winreg.REG_SZ, "pngfile")
+        assert not shell.release_system_types([ext])
+        # güvenlik uyarısı listesi: başkalarının türleri korunur, kapatınca yalnızca bizimkiler çıkar
+        with winreg.CreateKey(H, shell._ASSOC_POLICY) as k:
+            winreg.SetValueEx(k, "LowRiskFileTypes", 0, winreg.REG_SZ, ".pdf;.zip")
+        assert not shell.media_trusted()
+        shell.set_media_trusted(True)
+        cur = shell._read_low_risk()
+        assert shell.media_trusted() and ".pdf" in cur and ".png" in cur and ".svg" not in cur and ".msp" not in cur
+        shell.set_media_trusted(False)
+        assert shell._read_low_risk() == [".pdf", ".zip"] and not shell.media_trusted()
+    finally:
+        shell._FILE_EXTS, shell._ASSOC_POLICY = old
+        shell._delete_tree(H, base)
+        shell._delete_tree(H, rf"Software\Classes\{ext}")
+
+
 @check("indirmeden izle: yt-dlp çıktısı, VLC seçenekleri, akış öğesi, yeni düğmenin yeri")
 def _stream_core():
     import json
@@ -1529,6 +1608,12 @@ def gui_tests(done):
         w.updater.found.emit(info)
         app.processEvents()
         assert tb.btn_update.isVisible() and "99.0" in tb.btn_update.toolTip()
+        from kamug.i18n import t
+        pd = dialogs.PreferencesDialog(w, "about")     # Künye: sürümün yanında denetle + Güncelle
+        assert not pd.btn_upd_go.isHidden() and "99.0" in pd.lbl_update.text()
+        pd._check_update()                             # kaynaktan çalışıyor: denetlemez, söyler
+        assert pd.lbl_update.text() == t("up_source")
+        pd.close()
         d = UpdateDialog(w, info)
         assert d.asset is None                    # kurulum klasöründen çalışmıyor: indirme sayfası önerilir
         d._skip()

@@ -137,3 +137,155 @@ def _notify():
         ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------- Windows'un kendi türleri
+_FILE_EXTS = r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts"
+
+
+def _ours(progid):
+    return str(progid or "").lower().startswith(("gamma.", "kamug"))
+
+
+def _system_progid(ext):
+    """Uzantının Windows'taki asıl sahibi (HKLM; kamug'un HKCU kaydı hesaba katılmaz)."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Classes\{ext}") as k:
+            v = winreg.QueryValueEx(k, "")[0]
+            return v if v and not _ours(v) else None
+    except OSError:
+        return None
+
+
+def open_with_system(path):
+    """Medya olmayan dosyayı (ör. .msp kurulum yaması) Windows'un asıl programıyla açar; sahibi yoksa
+    "Birlikte aç" penceresi çıkar. Başarılıysa True."""
+    import ctypes
+    from ctypes import wintypes
+    ext = os.path.splitext(path)[1].lower()
+    prog = _system_progid(ext)
+    if prog:
+        class SEI(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("fMask", ctypes.c_ulong), ("hwnd", wintypes.HWND),
+                        ("lpVerb", wintypes.LPCWSTR), ("lpFile", wintypes.LPCWSTR),
+                        ("lpParameters", wintypes.LPCWSTR), ("lpDirectory", wintypes.LPCWSTR),
+                        ("nShow", ctypes.c_int), ("hInstApp", wintypes.HINSTANCE), ("lpIDList", ctypes.c_void_p),
+                        ("lpClass", wintypes.LPCWSTR), ("hkeyClass", wintypes.HKEY), ("dwHotKey", wintypes.DWORD),
+                        ("hIcon", wintypes.HANDLE), ("hProcess", wintypes.HANDLE)]
+        sei = SEI()
+        sei.cbSize = ctypes.sizeof(SEI)
+        sei.fMask = 0x00000001 | 0x00000400          # SEE_MASK_CLASSNAME | SEE_MASK_NOASYNC
+        sei.lpFile = path
+        sei.lpDirectory = os.path.dirname(path)
+        sei.lpClass = prog
+        sei.nShow = 1
+        if ctypes.windll.shell32.ShellExecuteExW(ctypes.byref(sei)):
+            return True
+    try:
+        import subprocess
+        subprocess.Popen(["rundll32.exe", "shell32.dll,OpenAs_RunDLL", path], close_fds=True)
+        return True
+    except OSError:
+        return False
+
+
+def _delete_tree(root, sub):
+    try:
+        with winreg.OpenKey(root, sub) as k:
+            names = []
+            i = 0
+            while True:
+                try:
+                    names.append(winreg.EnumKey(k, i))
+                except OSError:
+                    break
+                i += 1
+        for n in names:
+            _delete_tree(root, sub + "\\" + n)
+        winreg.DeleteKey(root, sub)
+        return True
+    except OSError:
+        return False
+
+
+def release_system_types(exts=None):
+    """NO_ASSOC_EXT türlerini Windows'a geri verir: kamug'un HKCU kayıtları ve kamug'u gösteren "varsayılan
+    uygulama" seçimi (UserChoice) silinir; tür HKLM'deki asıl sahibine (.msp → Windows Installer) döner.
+    Başka bir uygulamaya bağlı seçimlere dokunulmaz. Değişiklik olduysa True."""
+    from .formats import NO_ASSOC_EXT
+    changed = False
+    for ext in (exts or NO_ASSOC_EXT):
+        cls = rf"Software\Classes\{ext}"
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, cls, 0, winreg.KEY_ALL_ACCESS) as k:
+                if _ours(winreg.QueryValueEx(k, "")[0]):
+                    winreg.DeleteValue(k, "")
+                    changed = True
+        except OSError:
+            pass
+        for sub in (cls + r"\OpenWithProgids", _FILE_EXTS + rf"\{ext}\OpenWithProgids"):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub, 0, winreg.KEY_ALL_ACCESS) as k:
+                    for name in ("gamma.image", "gamma.video", "gamma.audio", "gamma.model"):
+                        try:
+                            winreg.DeleteValue(k, name)
+                            changed = True
+                        except OSError:
+                            pass
+            except OSError:
+                pass
+        for sub, val in ((rf"{_FILE_EXTS}\{ext}\UserChoice", "ProgId"),
+                         (rf"{_FILE_EXTS}\{ext}\UserChoiceLatest\ProgId", "ProgId")):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub) as k:
+                    prog = winreg.QueryValueEx(k, val)[0]
+            except OSError:
+                continue
+            if _ours(prog):
+                key = sub[:-len(r"\ProgId")] if sub.endswith(r"\ProgId") else sub
+                changed = _delete_tree(winreg.HKEY_CURRENT_USER, key) or changed
+    if changed:
+        _notify()
+    return changed
+
+
+# ---------------------------------------------------------------- internetten inen dosyalarda güvenlik uyarısı
+_ASSOC_POLICY = r"Software\Microsoft\Windows\CurrentVersion\Policies\Associations"
+# Betik çalıştırabilen ya da Windows'un başka işe kullandığı türler güvenli listeye hiç girmez
+_NEVER_LOW_RISK = {".svg", ".svgz", ".eps", ".swf", ".msp", ".ts", ".obj"}
+
+
+def low_risk_exts():
+    from .formats import ALL_MEDIA_EXT as allx
+    return sorted(e for e in allx if e not in _NEVER_LOW_RISK)
+
+
+def _read_low_risk():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _ASSOC_POLICY) as k:
+            v = winreg.QueryValueEx(k, "LowRiskFileTypes")[0]
+    except OSError:
+        return []
+    return [x.strip().lower() for x in str(v).split(";") if x.strip()]
+
+
+def media_trusted():
+    cur = set(_read_low_risk())
+    return all(e in cur for e in (".png", ".jpg", ".mp4"))
+
+
+def set_media_trusted(on):
+    """İnternetten inen (MOTW) medya dosyalarını açarken Windows'un "Bu dosyayı açmak istiyor musunuz?"
+    uyarısı: Attachment Manager'ın kullanıcı başına "düşük riskli türler" listesi (yönetici izni gerekmez).
+    Listede başka programların eklediği türler korunur; kapatınca yalnızca kamug'un ekledikleri çıkar."""
+    cur = _read_low_risk()
+    mine = set(low_risk_exts())
+    new = sorted(set(cur) | mine) if on else [e for e in cur if e not in mine]
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, _ASSOC_POLICY) as k:
+        if new:
+            winreg.SetValueEx(k, "LowRiskFileTypes", 0, winreg.REG_SZ, ";".join(new))
+        else:
+            try:
+                winreg.DeleteValue(k, "LowRiskFileTypes")
+            except OSError:
+                pass

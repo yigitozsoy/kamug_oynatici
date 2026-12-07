@@ -430,6 +430,18 @@ S = {
     "yt_title": ("Linkten indir", "Download from link"),
     "yt_open_link": ("Linkten aç", "Open link"),
     "up_title": ("Güncelleme", "Update"),
+    "not_media_handed": ("Medya olmayan dosya Windows'un kendi programına gönderildi.",
+                         "A non-media file was handed to its own Windows program."),
+    "trust_media": ("İnternetten inen medyada güvenlik uyarısını gösterme",
+                    "Don't warn when opening downloaded media"),
+    "trust_media_desc": ("Windows, internetten inen fotoğraf, video ve müzikleri açarken \"Bu dosyayı açmak istiyor "
+                         "musunuz?\" diye sorar. Açıkken bu soru kamug'un medya türlerinde sorulmaz; programlar, belgeler "
+                         "ve içinde kod çalışabilen türler (SVG gibi) için uyarı sürer. Windows ayarıdır, kamug "
+                         "kaldırılsa da kalır; buradan kapatılır.",
+                         "Windows asks \"Do you want to open this file?\" when opening downloaded photos, videos and music. "
+                         "When on, it no longer asks for kamug's media types; programs, documents and types that can "
+                         "run code (like SVG) still warn. This is a Windows setting that stays even if kamug is "
+                         "removed; turn it off here."),
     "up_tip": ("kamug {v} hazır: güncellemek için tıkla", "kamug {v} is available: click to update"),
     "up_osd": ("kamug {v} hazır", "kamug {v} is available"),
     "up_ready": ("kamug {v} hazır", "kamug {v} is available"),
@@ -452,12 +464,12 @@ S = {
     "up_bad": ("İndirilen dosya doğrulanamadı (bozuk ya da eksik). Tekrar dene.",
                "The downloaded file failed verification (corrupt or incomplete). Try again."),
     "up_run_failed": ("Kurulum başlatılamadı.", "Couldn't start the installer."),
-    "up_check": ("Güncellemeleri denetle", "Check for updates"),
+    "up_check": ("Yeni sürümü kendiliğinden denetle", "Check for new versions automatically"),
     "up_check_desc": ("Günde bir kez GitHub'a yeni sürüm var mı diye sorar (birkaç KB). Varsa başlık çubuğunda "
                       "güncelleme düğmesi çıkar; hiçbir şey sormadan indirilmez.",
                       "Asks GitHub once a day whether there's a new version (a few KB). If there is, an update button "
                       "appears in the title bar; nothing is downloaded without asking."),
-    "up_check_now": ("Şimdi denetle", "Check now"),
+    "up_check_now": ("Güncellemeleri denetle", "Check for updates"),
     "up_checking": ("Denetleniyor…", "Checking…"),
     "up_latest": ("En son sürümü kullanıyorsun ({v}).", "You're on the latest version ({v})."),
     "up_check_failed": ("Denetlenemedi: {err}", "Couldn't check: {err}"),

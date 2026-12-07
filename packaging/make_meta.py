@@ -10,7 +10,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 from kamug import __version__  # noqa: E402
-from kamug.formats import VIDEO_EXT, AUDIO_EXT, IMAGE_EXT, MODEL_EXT  # noqa: E402
+from kamug.formats import VIDEO_EXT, AUDIO_EXT, IMAGE_EXT, MODEL_EXT, NO_ASSOC_EXT  # noqa: E402
 
 parts = [int(p) for p in __version__.split(".")[:3]] + [0]
 ver4 = tuple((parts + [0, 0, 0, 0])[:4])
@@ -52,7 +52,7 @@ CAD_EXT = {".step", ".stp", ".iges", ".igs"}
 
 
 def ordered(exts):
-    exts = [e for e in exts if e not in (".txt",)]
+    exts = [e for e in exts if e not in (".txt",) and e not in NO_ASSOC_EXT]   # Windows'un kendi türleri kaydedilmez
     return sorted(exts, key=lambda e: (COMMON.index(e) if e in COMMON else len(COMMON), e))
 
 

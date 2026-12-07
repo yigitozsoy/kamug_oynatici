@@ -302,27 +302,20 @@ class PreferencesDialog(ThemedDialog):
         lay.addWidget(_row(t("background_ready"), self._toggle("background_ready", self._background_changed),
                            t("background_ready_desc")))
         lay.addWidget(_row(t("up_check"), self._toggle("update_check", default=True), t("up_check_desc")))
-        b = QPushButton(t("up_check_now"))
-        b.setObjectName("Pill")
-        b.setFixedHeight(32)
-        b.clicked.connect(self._check_update)
-        self.lbl_update = QLabel(f"kamug {__version__}")
-        self.lbl_update.setObjectName("Secondary")
-        self.lbl_update.setWordWrap(True)
-        lay.addWidget(_row(t("up_check_now"), b))
-        lay.addWidget(self.lbl_update)
 
     def _check_update(self):
         from . import updater
         if not updater.enabled():
             self.lbl_update.setText(t("up_source"))
+            self.lbl_update.show()
             return
         ch = self.win.updater
         self.lbl_update.setText(t("up_checking"))
+        self.lbl_update.show()
 
         def found(info):
             self.lbl_update.setText(t("up_ready", v=info["version"]))
-            self.win.show_update()          # başlık çubuğu düğmesi pencerenin kendi found bağlantısıyla açılır
+            self.btn_upd_go.show()          # başlık çubuğu düğmesi pencerenin kendi found bağlantısıyla açılır
 
         def latest(v):
             self.lbl_update.setText(t("up_latest", v=v))
@@ -598,6 +591,11 @@ class PreferencesDialog(ThemedDialog):
         b2.setFixedHeight(32)
         b2.clicked.connect(lambda: self._shell(False))
         lay.addWidget(_row(t("context_menu"), [b1, b2], t("context_menu_desc")))
+        # Windows'un ayarı (kayıt defteri), kamug tercihi değil: anahtar o anki durumu gösterir
+        from . import shell
+        sw = ToggleSwitch(shell.media_trusted())
+        sw.toggled.connect(self._trust_media)
+        lay.addWidget(_row(t("trust_media"), sw, t("trust_media_desc")))
         b = QPushButton(t("clear_cache"))
         b.setObjectName("Pill")
         b.setFixedHeight(32)
@@ -768,7 +766,10 @@ class PreferencesDialog(ThemedDialog):
             b.setWordWrap(True)
             b.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             g.addWidget(a, r, 0, Qt.AlignmentFlag.AlignTop)
-            g.addWidget(b, r, 1)
+            if k == t("about_app"):              # sürüm: yanında güncelleme denetimi
+                g.addWidget(self._version_box(b), r, 1)
+            else:
+                g.addWidget(b, r, 1)
             r += 1
         head = QLabel(t("about_engines"))
         head.setStyleSheet("font-weight: 700; margin-top: 8px;")
@@ -788,6 +789,47 @@ class PreferencesDialog(ThemedDialog):
         g.addWidget(note, r, 0, 1, 2)
         g.setColumnStretch(1, 1)
         return box
+
+    def _trust_media(self, on):
+        from . import shell
+        try:
+            shell.set_media_trusted(on)
+        except OSError:
+            pass
+
+    def _version_box(self, lbl_version):
+        """Künye'deki sürüm satırı: sürüm · Güncellemeleri denetle · (yeni sürüm varsa) Güncelle, altında durum."""
+        w = QWidget()
+        v = QVBoxLayout(w)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        h = QHBoxLayout()
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(8)
+        h.addWidget(lbl_version)
+        b = QPushButton(t("up_check_now"))
+        b.setObjectName("Pill")
+        b.setFixedHeight(28)
+        b.clicked.connect(self._check_update)
+        h.addWidget(b)
+        self.btn_upd_go = QPushButton(t("up_install"))
+        self.btn_upd_go.setObjectName("Primary")
+        self.btn_upd_go.setFixedHeight(28)
+        self.btn_upd_go.clicked.connect(self.win.show_update)
+        h.addWidget(self.btn_upd_go)
+        h.addStretch(1)
+        v.addLayout(h)
+        self.lbl_update = QLabel("")
+        self.lbl_update.setObjectName("Secondary")
+        self.lbl_update.setWordWrap(True)
+        v.addWidget(self.lbl_update)
+        info = getattr(getattr(self.win, "updater", None), "info", None)
+        if info:                                # açılıştaki denetim zaten bulduysa
+            self.lbl_update.setText(t("up_ready", v=info["version"]))
+        else:
+            self.btn_upd_go.hide()
+            self.lbl_update.hide()
+        return w
 
     def _theme(self, i):
         theme.apply(self.cmb_theme.itemData(i))

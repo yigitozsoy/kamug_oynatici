@@ -732,6 +732,14 @@ class MainWindow(QMainWindow):
     def open_paths(self, paths, start_ms=None):
         """start_ms: videoyu o anda aç (yazıt notundaki zaman bağlantısı, --at)."""
         paths = [p for p in paths if p and os.path.exists(p)]
+        from .formats import foreign_file
+        foreign = [p for p in paths if os.path.isfile(p) and foreign_file(p)]
+        if foreign:                      # sürüklenen / gönderilen medya olmayan dosya: Windows'un asıl programı
+            from .shell import open_with_system
+            for p in foreign:
+                open_with_system(p)
+            self.osd(t("not_media_handed"))
+            paths = [p for p in paths if p not in foreign]
         if not paths:
             return
         if start_ms is not None and self.current is not None and self.current.is_playable and self.engine \

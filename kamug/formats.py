@@ -32,6 +32,47 @@ SUBTITLE_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".smi", ".sami",
 
 ALL_MEDIA_EXT = VIDEO_EXT | AUDIO_EXT | IMAGE_EXT | MODEL_EXT
 
+# kamug açabilir ama Windows'ta asıl sahibi başkası olan türler: kurulum hiç kaydetmez, eski kayıtlar açılışta
+# geri verilir (shell.release_system_types). .msp = Windows Installer yaması (eski Paint resmi değil).
+NO_ASSOC_EXT = {".msp"}
+
+# Uzantısı medya gibi görünüp içeriği başka bir şey olabilen türler: kamug'a gelen dosya medya değilse
+# Windows'un asıl programına geri verilir (foreign_file). .ts = TypeScript, .obj = derlenmiş nesne dosyası.
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"      # MSI / MSP / eski Office: hiçbir medya biçimi böyle başlamaz
+
+
+def _looks_text(head: bytes) -> bool:
+    if not head or b"\x00" in head:
+        return False
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as e:
+        if e.start < len(head) - 4:         # yalnızca kesilen son karakter bozuksa yine metin say
+            return False
+    return True
+
+
+def foreign_file(path: str) -> bool:
+    """Dosya kamug'un açabileceği bir medya değil mi (kurulum paketi, program, kaynak kodu)? İçeriğe bakar;
+    okunamazsa False (kamug kendi hata mesajını gösterir)."""
+    e = ext_of(path)
+    if e not in ALL_MEDIA_EXT:
+        return False
+    try:
+        with open(path, "rb") as f:
+            head = f.read(1024)
+    except OSError:
+        return False
+    if head.startswith(_OLE) or head.startswith(b"MZ"):
+        return True
+    if e in NO_ASSOC_EXT:
+        return not (head[:4] in (b"DanM", b"LinS"))            # gerçek Paint (MSP) resmi
+    if e == ".ts":                                              # MPEG-TS ikili, TypeScript metin
+        return _looks_text(head)
+    if e == ".obj":                                             # Wavefront OBJ metin, COFF nesnesi ikili
+        return not _looks_text(head)
+    return False
+
 KIND_VIDEO = "video"
 KIND_AUDIO = "audio"
 KIND_IMAGE = "image"
