@@ -3,7 +3,7 @@ from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QRectF, QPointF
 from PyQt6.QtGui import QPainter, QPixmap, QColor, QPen, QImage, QBrush
 from PyQt6.QtWidgets import QWidget
 
-from .theme import color
+from .theme import media_bg
 
 
 def _checker():
@@ -376,7 +376,7 @@ class ImageViewer(QWidget):
     # ---------------------------------------------------------------- çizim
     def paintEvent(self, e):
         p = QPainter(self)
-        bg = QColor(self.bg_override) if self.bg_override else QColor(color("bg2") if not self.crop_mode else "#0b0b0b")
+        bg = QColor(self.bg_override) if self.bg_override else QColor(media_bg() if not self.crop_mode else "#0b0b0b")
         p.fillRect(self.rect(), bg)
         pm = self._pixmap()
         if pm is None:

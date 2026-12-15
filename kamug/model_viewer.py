@@ -484,8 +484,9 @@ class _GLView(QOpenGLWindow):
         return proj, view
 
     def paintGL(self):
+        from .theme import media_bg
         gl = self._gl
-        bg = qcolor("bg")
+        bg = qcolor(media_bg())
         if gl is None:
             p = QPainter(self)
             p.fillRect(QRectF(0, 0, self.width(), self.height()), bg)

@@ -180,7 +180,7 @@ class _TileDelegate(QStyledItemDelegate):
             p.drawPixmap(QRectF(tr.center().x() - sw * s / 2, tr.center().y() - sh * s / 2, sw * s, sh * s),
                          pm, QRectF(pm.rect()))
         else:
-            ic = icons.pixmap("image" if it.get("kind") == "photo" else "movie", color("text3"), 28)
+            ic = icons.pixmap({"photo": "image", "album": "folder"}.get(it.get("kind"), "movie"), color("text3"), 28)
             p.drawPixmap(int(tr.center().x() - 14), int(tr.center().y() - 14), ic)
         checked = it.get("checked")
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
@@ -212,7 +212,9 @@ class _TileDelegate(QStyledItemDelegate):
         if it.get("kind") == "photo":
             n = it.get("files") or 0
             badge(str(n) if n > 1 else "", top=True, icon="image")
-        if it.get("views") and d.info["site"] in ("tiktok", "instagram"):
+        elif it.get("kind") == "album":           # pano: içindeki pin sayısı
+            badge(str(it.get("files") or 0), top=True, icon="image")
+        if it.get("views") and d.info["site"] in ("tiktok", "instagram", "twitter"):
             badge(social.human_count(it["views"], _lang()), right=False, icon="play")
         # indirme durumu
         st = it.get("state")
@@ -277,7 +279,7 @@ class _TileDelegate(QStyledItemDelegate):
         if it.get("views") and d.info["site"] == "youtube":
             meta.append(t("pf_views", n=social.human_count(it["views"], _lang())))
         if _date(it.get("date")):
-            meta.append(_date(it["date"]))
+            meta.append(_date(it["date"]) + (" " + it["time"] if it.get("time") else ""))
         if meta:
             f2 = QFont(f)
             f2.setPixelSize(11)
@@ -399,6 +401,7 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         self._closing = False
         self._init_tools()
         self.tab = 0
+        self.sub = None                 # içi açılan öne çıkan: {url, title}; None = sekmenin kendi listesi
         self.items = []
         self.by_id = {}
         self.loaded_files = 0           # gallery-dl: okunan dosya sayısı (sayfalama dosya sırasıyla)
@@ -432,7 +435,7 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         top.addWidget(self.lbl_meta, 1)
         btn_web = QPushButton(t("pf_open_web"))
         btn_web.setObjectName("Pill")
-        btn_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.info["tabs"][self.tab][1])))
+        btn_web.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self._list_url())))
         top.addWidget(btn_web)
         lay.addLayout(top)
         # ---- sekmeler + oturum
@@ -448,12 +451,19 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
             self.tab_btns.append(b)
         if len(self.tab_btns) == 1:
             self.tab_btns[0].hide()
+        # öne çıkanın içindeyken: geri dönüş çipi ("‹ Öne çıkanlar · Tatil")
+        self.btn_back = QPushButton("")
+        self.btn_back.setObjectName("Chip")
+        self.btn_back.clicked.connect(self.leave_sub)
+        self.btn_back.hide()
+        row.addSpacing(6)
+        row.addWidget(self.btn_back)
         row.addStretch(1)
         row.addWidget(QLabel(t("yt_login")))
         self.cmb_c = cookie_combo(self, self.reload)
         row.addWidget(self.cmb_c)
         lay.addLayout(row)
-        self.lbl_login = QLabel(t("pf_login_needed"))
+        self.lbl_login = QLabel(t("pf_login_needed", site=social.SITE_NAMES.get(self.info["site"], "")))
         self.lbl_login.setObjectName("Secondary")
         self.lbl_login.setWordWrap(True)
         self.lbl_login.setStyleSheet("font-size: 12px;")
@@ -551,6 +561,8 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         site, k = self.info["site"], self.tab_key()
         if site == "youtube":
             return 9 / 16 if k == "shorts" else 16 / 9
+        if k in ("stories", "highlights"):
+            return 9 / 16                    # hikâye dikey
         if site == "tiktok" or k == "reels":
             return 3 / 4
         if site == "instagram":
@@ -588,18 +600,43 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         self.btn_go.setText(t("pf_download_n", n=len(sel)))
         self.btn_go.setEnabled(bool(sel) and not self.downloading)
         self.cmb_q.setVisible(mode != "audio")
-        for w in (self.cmb_mode, self.cmb_q, self.btn_all, self.btn_none, self.cmb_c):
+        for w in (self.cmb_mode, self.cmb_q, self.btn_all, self.btn_none, self.cmb_c, self.btn_back):
             w.setEnabled(not self.downloading)
-        need_login = self.info["site"] == "instagram" and not self.cookies()
+        need_login = self.info["site"] in social.LOGIN_SITES and not self.cookies()
         self.lbl_login.setVisible(need_login)
 
     # ------------------------------------------------------------------ listeleme
     def set_tab(self, i):
         for j, b in enumerate(self.tab_btns):
             b.setChecked(j == i)
-        if i != self.tab:
+        if self.downloading:
+            return
+        if i != self.tab or self.sub is not None:
             self.tab = i
+            self.sub = None
+            self.btn_back.hide()
             self.reload()
+
+    def _list_url(self):
+        return self.sub["url"] if self.sub else self.info["tabs"][self.tab][1]
+
+    def can_enter(self, it):
+        """Öne çıkan ya da Pinterest panosu: çift tıklayınca içi açılır."""
+        return self.sub is None and it is not None and (self.tab_key() == "highlights" or it.get("kind") == "album")
+
+    def enter_sub(self, it):
+        """Öne çıkanın / panonun içi: hikâyeler (pinler) tek tek kutu olarak listelenir, ayrı ayrı seçilip
+        indirilir."""
+        if self.downloading:
+            return
+        self.sub = {"url": it["url"], "title": it.get("title") or ""}
+        self.btn_back.setText("‹  " + t("pf_tab_" + self.tab_key()) + ("  ·  " + self.sub["title"] if self.sub["title"]
+                                                                 else ""))
+        self.btn_back.show()
+        self.reload()
+
+    def leave_sub(self):
+        self.set_tab(self.tab)
 
     def reload(self):
         if self.downloading:
@@ -635,7 +672,7 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         def go():
             if self._closing:
                 return
-            url = self.info["tabs"][self.tab][1]
+            url = self._list_url()
             p = _process(self)
             self.buf, self.out = "", ""
             if tool == "gallery":
@@ -704,7 +741,7 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         except RuntimeError:
             pass
         if self.info["tool"] == "gallery":
-            posts, n = social.parse_gallery_json(self.buf, self.info["site"])
+            posts, n = social.parse_gallery_json(self.buf, self.info["site"], split=self.sub is not None and self.tab_key() == "highlights")
             for it in posts:
                 self._add(it)
             self.loaded_files += n
@@ -719,12 +756,22 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
             # gallery-dl hataları stdout'taki JSON'da (-1), yt-dlp'ninkiler stderr'de
             gerr = "\n".join(social.gallery_errors(self.buf_all)) if self.info["tool"] == "gallery" else ""
             hint = ytdl.error_hint(self.out + "\n" + gerr)
-            if self.info["site"] == "instagram" and not self.cookies() and hint in (None, "yt_need_login"):
-                hint = "pf_login_needed"
+            login = None
+            if self.info["site"] in social.LOGIN_SITES and not self.cookies() and hint in (None, "yt_need_login"):
+                hint = None
+                login = t("pf_login_needed", site=social.SITE_NAMES.get(self.info["site"], ""))
             err = gerr or (ytdl.last_error(self.out) if self.out.strip() else "")
-            self.set_status(t("pf_empty") + ("\n" + t(hint) if hint else "") + ("\n" + err[:300] if err else ""))
+            empty = {"stories": "pf_no_stories", "highlights": "pf_no_highlights",
+                     "boards": "pf_no_boards"}.get(self.tab_key(), "pf_empty")
+            if empty != "pf_empty" and (hint or err or login or self.sub):
+                empty = "pf_empty"
+            self.set_status(t(empty) + ("\n" + (login or t(hint)) if hint or login else "")
+                            + ("\n" + err[:300] if err else ""))
         else:
-            self.set_status(t("pf_loaded", n=len(self.items)) + ("" if self.more else "  ·  " + t("pf_all_loaded")))
+            key = {"highlights": "pf_loaded_hl", "boards": "pf_loaded_boards"}.get(self.tab_key(), "pf_loaded")
+            if self.sub:
+                key = "pf_loaded_sub" if self.tab_key() == "highlights" else "pf_loaded"
+            self.set_status(t(key, n=len(self.items)) + ("" if self.more else "  ·  " + t("pf_all_loaded")))
         self._show_head()
         self._sync()
         QTimer.singleShot(50, self._maybe_more)    # ekran dolmadıysa bir sayfa daha
@@ -759,6 +806,9 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         it = self.item_at(li.data(Qt.ItemDataRole.UserRole))
         if it is None:
             return
+        if self.can_enter(it):
+            self.enter_sub(it)
+            return
         path = it.get("path")
         if it.get("state") == "done" and path and os.path.exists(path):
             self.win.open_paths([path])
@@ -767,6 +817,22 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         self.preview(it)
 
     def preview(self, it):
+        media = [m for m in it.get("media") or [] if m[1] not in social.AUDIO_EXT]
+        if self.tab_key() in ("stories", "highlights"):
+            if len(media) == 1 and media[0][1] in social.VIDEO_EXT and not media[0][0].startswith("ytdl:"):
+                # tek videolu hikâye: listedeki doğrudan adresten oynar (yt-dlp'yi beklemeden)
+                title = it.get("title") or (self.sub or {}).get("title") or self.info["user"]
+                stream_direct(self.win, media[0][0], title, self.info["site"],
+                              page=it["url"])
+                return
+            if self.sub is not None:      # öne çıkandaki fotoğraf: öne çıkanın tamamı o kareden açılır
+                PostDialog(self.win, self.sub["url"], site=self.info["site"],
+                           title=self.sub["title"] or self.info["user"], parent=self,
+                           start=self.items.index(it) if it in self.items else 0).show()
+                return
+            PostDialog(self.win, it["url"], site=self.info["site"], title=it.get("title") or self.info["user"],
+                       parent=self).show()
+            return
         if it.get("kind") == "photo" or (self.info["tool"] == "gallery" and it.get("kind") != "video"):
             PostDialog(self.win, it["url"], site=self.info["site"], title=it.get("title"), parent=self).show()
             return
@@ -780,6 +846,8 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
             return
         it = self.item_at(li.data(Qt.ItemDataRole.UserRole))
         m = QMenu(self)
+        if self.can_enter(it):
+            m.addAction(t("pf_open_highlight"), lambda: self.enter_sub(it))
         m.addAction(t("pf_preview"), lambda: self.preview(it))
         if not self.downloading:
             m.addSeparator()
@@ -800,7 +868,9 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         """Gönderinin indirme işi. photo: gallery-dl ile (fotoğraf gönderisi ya da video bulunamadı)."""
         from .thumbs import FFMPEG
         if photo is None:
-            photo = it.get("kind") == "photo" or (self.info["tool"] == "gallery" and mode != "audio")
+            photo = it.get("kind") in ("photo", "album") or (self.info["tool"] == "gallery" and mode != "audio")
+        if it.get("kind") == "album":           # pano bütünüyle: kendi klasörüne (pano adıyla)
+            folder = os.path.join(folder, ytdl.safe_name(it.get("title") or it["id"]))
         cookies = self.cookies()
         url = it["url"]
         if photo:
@@ -808,8 +878,10 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
             if it.get("kind") == "video":
                 content = "all"                 # Instagram videosu / karışık gönderi: dosyaların hepsi
 
+            ids = [it["media_id"]] if self.sub is not None and it.get("media_id") else None
+
             def make(_imp):
-                return ytdl.gallery_command(url, folder, cookies, content)
+                return ytdl.gallery_command(url, folder, cookies, content, ids=ids)
             j = _Job(self, make, photo=True, folder=folder)
         else:
             q = self.cmb_q.currentData()
@@ -829,6 +901,8 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         if not items:
             return
         folder = self._folder()
+        if self.sub is not None and self.tab_key() == "boards" and self.sub.get("title"):
+            folder = os.path.join(folder, ytdl.safe_name(self.sub["title"]))    # panodan seçilenler pano klasörüne
         try:
             os.makedirs(folder, exist_ok=True)
         except OSError as e:
@@ -946,18 +1020,38 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         super().keyPressEvent(e)
 
 
+def stream_direct(win, url, title, site, audio=False, page=""):
+    """Sitenin doğrudan dosya adresini (hikâye videosu, collage müziği) kamug'da indirmeden oynatır.
+    page: gönderinin sayfası (bilgi çubuğundaki "İndir" ve "Linki kopyala" onu kullanır)."""
+    info = {"page": page or url, "title": title or url, "url": url, "audio": None,
+            "headers": {"User-Agent": social.THUMB_UA, "Referer": social.REFERERS.get(site, "")},
+            "video": not audio, "duration_ms": -1, "width": 0, "height": 0, "thumb": "", "live": False}
+    win._start_stream(info)
+    win.raise_()
+    win.activateWindow()
+
+
 # ---------------------------------------------------------------------- tek fotoğraf gönderisi (collage)
 class _ImageView(QWidget):
     """Gönderinin fotoğrafı: kırpmadan sığdırır."""
 
+    clicked = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.pm = None
+        self.video = False
         self.setMinimumSize(360, 420)
 
-    def set_pixmap(self, pm):
+    def set_pixmap(self, pm, video=False):
         self.pm = pm
+        self.video = video
+        self.setCursor(Qt.CursorShape.PointingHandCursor if video else Qt.CursorShape.ArrowCursor)
         self.update()
+
+    def mouseReleaseEvent(self, e):
+        if self.video and e.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -966,14 +1060,22 @@ class _ImageView(QWidget):
         path = QPainterPath()
         path.addRoundedRect(r, 12, 12)
         p.fillPath(path, QColor("#000000"))
-        if self.pm is None or self.pm.isNull():
+        if self.pm is not None and not self.pm.isNull():
+            sw, sh = self.pm.width(), self.pm.height()
+            s = min(r.width() / sw, r.height() / sh)
+            p.drawPixmap(QRectF(r.center().x() - sw * s / 2, r.center().y() - sh * s / 2, sw * s, sh * s),
+                         self.pm, QRectF(self.pm.rect()))
+        elif not self.video:
             p.setPen(qcolor("text3"))
             p.drawText(r, Qt.AlignmentFlag.AlignCenter, t("pf_loading"))
             return
-        sw, sh = self.pm.width(), self.pm.height()
-        s = min(r.width() / sw, r.height() / sh)
-        p.drawPixmap(QRectF(r.center().x() - sw * s / 2, r.center().y() - sh * s / 2, sw * s, sh * s),
-                     self.pm, QRectF(self.pm.rect()))
+        if self.video:                   # video: ortada oynat düğmesi (tıklayınca kamug'da oynar)
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            c = r.center()
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, 150))
+            p.drawEllipse(c, 34.0, 34.0)
+            p.drawPixmap(int(c.x() - 20), int(c.y() - 20), icons.pixmap("play", "#ffffff", 40))
 
 
 class _BigFetch(QRunnable):
@@ -996,14 +1098,16 @@ class _BigFetch(QRunnable):
 
 
 class PostDialog(_ToolMixin, ThemedDialog):
-    """Fotoğraf gönderisi (TikTok collage, Instagram çoklu gönderi, Pinterest, Reddit galerisi): fotoğraflar
-    ‹ › ile gezilir, müzik kamug'da dinlenir; fotoğraflar / müzik / hepsi ayrı ayrı indirilir."""
+    """Fotoğraf gönderisi (TikTok collage, Instagram çoklu gönderi / hikâye / öne çıkan, Pinterest, Reddit
+    galerisi): kareler ‹ › ile gezilir, video karesine tıklayınca ve müzik kamug'da oynar; fotoğraflar / müzik /
+    hepsi ayrı ayrı indirilir."""
     _img_ready = pyqtSignal(int, QImage)
     _tool_progress = pyqtSignal(int, int)
     _tool_done = pyqtSignal(str)
 
-    def __init__(self, win, url, site="", title="", parent=None):
+    def __init__(self, win, url, site="", title="", parent=None, start=0):
         super().__init__(parent or win, t("pf_post_title"))
+        self.start = start              # ilk gösterilecek kare (öne çıkanın içinden tıklanan hikâye)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self.win, self.url = win, url
         self.site = site or next((k for k in social.REFERERS if k in (url or "").lower()), "")
@@ -1011,7 +1115,7 @@ class PostDialog(_ToolMixin, ThemedDialog):
         self.closed = False
         self._closing = False
         self._init_tools()
-        self.photos, self.music, self.cur = [], None, 0
+        self.slides, self.music, self.cur = [], None, 0      # kare: {img, video}
         self.images = {}
         self.proc = None
         self.job = None
@@ -1026,6 +1130,7 @@ class PostDialog(_ToolMixin, ThemedDialog):
         self.lbl_title.setWordWrap(True)
         lay.addWidget(self.lbl_title)
         self.view = _ImageView()
+        self.view.clicked.connect(self._play)
         lay.addWidget(self.view, 1)
         nav = QHBoxLayout()
         self.btn_prev = QPushButton("‹")
@@ -1039,7 +1144,6 @@ class PostDialog(_ToolMixin, ThemedDialog):
         self.btn_music = QPushButton(t("pf_listen"))
         self.btn_music.setObjectName("Pill")
         self.btn_music.clicked.connect(self._listen)
-        self.btn_music.setEnabled(False)
         nav.addWidget(self.btn_prev)
         nav.addWidget(self.lbl_count)
         nav.addWidget(self.btn_next)
@@ -1077,12 +1181,15 @@ class PostDialog(_ToolMixin, ThemedDialog):
         busy = self.job is not None
         for b in self.btn_dl.values():
             b.setEnabled(not busy)
-        self.btn_dl["music"].setVisible(self.music is not None or not self.photos)
-        n = len(self.photos)
+        plain = self.music is None and bool(self.slides)     # müzik yok: tek "İndir" düğmesi yeter
+        self.btn_dl["music"].setVisible(not plain)
+        self.btn_dl["photos"].setVisible(not plain)
+        self.btn_dl["all"].setText(t("pf_dl_post" if plain else "pf_dl_both"))
+        n = len(self.slides)
         self.lbl_count.setText(f"{self.cur + 1} / {n}" if n else "")
         self.btn_prev.setEnabled(self.cur > 0)
         self.btn_next.setEnabled(self.cur < n - 1)
-        self.btn_music.setEnabled(self.music is not None)
+        self.btn_music.setVisible(self.music is not None)     # müziksiz gönderide (hikâye) yer kaplamasın
 
     def reload(self):
         if self.proc is not None:
@@ -1112,50 +1219,55 @@ class PostDialog(_ToolMixin, ThemedDialog):
         except RuntimeError:
             pass
         text = bytes(self._out).decode("utf-8", "replace")
-        self.photos, self.music = social.post_media(text)
+        self.slides, self.music = social.post_slides(text)
         posts, _n = social.parse_gallery_json(text, self.site)
         if posts and not self.title:
             self.lbl_title.setText(posts[0]["title"])
             self.title = posts[0]["title"]
-        if not self.photos and self.music is None:
+        if not self.slides and self.music is None:
             err = bytes(self._err).decode("utf-8", "replace")
             gerr = "\n".join(social.gallery_errors(text))       # gallery-dl hataları JSON'da (-1)
             hint = ytdl.error_hint(err + "\n" + gerr)
             self.set_status(t("pf_empty") + ("\n" + t(hint) if hint else "") + "\n"
                             + (gerr or ytdl.gallery_error(err))[:300])
         else:
-            parts = [t("pf_n_photos", n=len(self.photos))]
+            nv = sum(1 for x in self.slides if x["video"])
+            parts = [t("pf_n_photos", n=len(self.slides) - nv)] if len(self.slides) > nv else []
+            if nv:
+                parts.append(t("pf_n_videos", n=nv))
             if self.music:
                 parts.append(t("pf_has_music"))
             self.set_status("  ·  ".join(parts))
         self.cur = 0
-        self.show_index(0)
+        self.show_index(self.start)
 
     def show_index(self, i):
-        if not self.photos:
+        if not self.slides:
             self.view.set_pixmap(None)
             self._sync()
             return
-        self.cur = max(0, min(i, len(self.photos) - 1))
+        self.cur = max(0, min(i, len(self.slides) - 1))
         for k in (self.cur, self.cur + 1):        # bir sonrakini de önceden al
-            if 0 <= k < len(self.photos) and k not in self.images:
+            if 0 <= k < len(self.slides) and k not in self.images and self.slides[k]["img"]:
                 self.images[k] = None
-                self.pool.start(_BigFetch(self, k, self.photos[k], social.REFERERS.get(self.site, "")))
-        self.view.set_pixmap(self.images.get(self.cur))
+                self.pool.start(_BigFetch(self, k, self.slides[k]["img"], social.REFERERS.get(self.site, "")))
+        self.view.set_pixmap(self.images.get(self.cur), bool(self.slides[self.cur]["video"]))
         self._sync()
 
     def _on_img(self, i, img):
         self.images[i] = QPixmap.fromImage(img) if not img.isNull() else QPixmap()
-        if i == self.cur:
-            self.view.set_pixmap(self.images[i])
+        if i == self.cur and i < len(self.slides):
+            self.view.set_pixmap(self.images[i], bool(self.slides[i]["video"]))
+
+    def _play(self):
+        """Video karesi: kamug'da indirmeden oynar."""
+        if 0 <= self.cur < len(self.slides) and self.slides[self.cur]["video"]:
+            stream_direct(self.win, self.slides[self.cur]["video"], self.title, self.site, page=self.url)
 
     def _listen(self):
         if not self.music:
             return
-        info = {"page": self.url, "title": self.title or self.url, "url": self.music, "audio": None,
-                "headers": {"User-Agent": social.THUMB_UA, "Referer": social.REFERERS.get(self.site, "")},
-                "video": False, "duration_ms": -1, "width": 0, "height": 0, "thumb": "", "live": False}
-        self.win._start_stream(info)
+        stream_direct(self.win, self.music, self.title or self.url, self.site, audio=True, page=self.url)
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key.Key_Left:

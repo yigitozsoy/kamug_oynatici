@@ -2581,8 +2581,16 @@ class MainWindow(QMainWindow):
         if url and ytdl.photo_first(url):
             self.open_post(url)
             return
+        # Tek örnek, modelsiz: kapatılınca indirme sırası arka planda sürer, yeniden açılınca görünür
         from .ytdl_dialog import DownloadDialog
-        DownloadDialog(self, url).exec()
+        d = getattr(self, "_dl_dialog", None)
+        if d is None:
+            d = self._dl_dialog = DownloadDialog(self, url)
+        elif url:
+            d.ed_url.setText(url)
+        d.show()
+        d.raise_()
+        d.activateWindow()
 
     # ================================================================== güncelleme
     def _auto_update_check(self):

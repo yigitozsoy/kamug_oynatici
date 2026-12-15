@@ -242,7 +242,18 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   `yt_link_action` (ask | stream, varsayılan ask), kalite `yt_stream_quality` (1080). Akışta dosya işlemleri
   (sil, klasörde göster, düzenle, bilgi, dizi, transkript) kapalı, bilgi çubuğunda "İndir" (`download`). VLC hatası
   → `_restream` bir kez adresi yeniler, kaldığı yerden sürer. Eski yt-dlp YouTube'un JS denetimini çözemiyor:
-  günlük `-U` şart (play_stream de yapar). Basılı tutunca hızlanma: `hold_rate` (1.5–4x), `hold_area` (anywhere | right).
+  günlük `-U` şart (play_stream de yapar).
+  **İndirme penceresi (4.2, 2026-12-15):** tek örnek ve modelsiz (`window._dl_dialog`; kapatınca sıra arka planda sürer,
+  OSD "arka planda sürüyor", uygulama kapanırken `_shutdown` hepsini durdurur). Kendi stil sayfası `_style()`: her köşe
+  `R` = 8, kutu/düğme `H` = 34, link çubuğu ve İndir `H_BIG` = 42, kenarlıksız dolu kutular; açılır kutu oku
+  `_chevron` (PNG, `%LOCALAPPDATA%\kamug\ui`). Uyarılar metin değil `InfoDot` (i) düğmesi (üstüne gelince hemen
+  açıklama). Bütün indirmeler `self.queue` (`_Job`) + `_QueueRow` kartı: küçük resim (`before_dl:kamug-thumb`,
+  `profile_dialog.ThumbLoader`), ad (`kamug-title`), %/MB/hız (`ytdl.progress_bytes`), ince çubuk; aç / klasörde göster /
+  tekrar dene / iptal-kaldır. Enter ya da "İndir" = sıraya ekle, kutu boşalır (`ytdl.find_urls`, birden çok link). "İndir
+  ve aç" aynı sıraya `batch["open"]` ile girer, bitince açar ve başka iş yoksa pencereyi kapatır. Oynatma listesinde
+  seçilenler `_enqueue_list` ile `<klasör>\<liste adı>`ya. Aynı anda 1-3 (`yt_parallel`, varsayılan 2). Video yoksa
+  (`photo_candidate`) aynı kartta gallery-dl ile tekrar.
+  Basılı tutunca hızlanma: `hold_rate` (1.5–4x), `hold_area` (anywhere | right).
   **Profil ızgarası (social.py, profile_dialog.py):** `social.profile_info(url)` kanal/profil linkini tanır (YouTube
   @kanal/channel/c/user + videos/shorts/streams sekmeleri, TikTok @kullanıcı, Instagram kullanıcı posts/reels,
   Pinterest pano/kullanıcı, Reddit r/ u/). Ana sayfadaki "Linkten aç" ve başlık çubuğundaki indir düğmesi
@@ -256,6 +267,23 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   kopyalar). Küçük resimler `ThumbLoader` (urllib, 4 iş, `%LOCALAPPDATA%\kamug\web_thumbs`). Giriş yalnızca çerezle
   (`yt_cookies`; uygulama içi tarayıcı istenmedi, Instagram çerezsiz çalışmaz). İndirme `_Job` kuyruğu, 2 paralel;
   yt-dlp "video yok" derse gallery-dl ile tekrar. Gerçek sitelerle henüz denenmedi (2026-12-02, internet yoktu).
+  **Instagram hikâyeleri / öne çıkanlar (2026-12-15):** profilde "Hikâyeler" (`/stories/ad/`, her hikâye ayrı kutu,
+  anahtar `story_<media_id>`, link `/stories/ad/<media_id>/`) ve "Öne çıkanlar" (`/ad/highlights/`, her öne çıkan tek
+  kutu, başlık `highlight_title`, link `/stories/highlights/<id>/`) sekmeleri. Hikâye dosya adı `instagram_story_<media_id>`
+  (`ytdl._gallery_name`; yoksa sıra numarası çakışıp ikinci hikâye "zaten var" sayılır). Tek hikâye / öne çıkan linki
+  (`social.ig_story_link`) `photo_first` → `PostDialog`; o artık kareleri `post_slides` ile {img, video} tutar, video
+  karesine tıklayınca `stream_direct` doğrudan adresten oynatır. Öne çıkana çift tıklayınca içi açılır (`enter_sub`,
+  `self.sub`, geri çipi `btn_back`): `parse_gallery_json(split=True)` her hikâyeyi ayrı kutu yapar, indirme öne çıkanın
+  linkine `gallery_command(ids=[media_id])` → `--filter "media_id in (...)"` (dosya adları bütün öne çıkan inmiş gibi).
+  Bütün öne çıkan indirmesi gerçek hesapla çalıştı (2026-12-15); içinden seçerek indirme henüz canlı denenmedi.
+  **Pinterest panoları / X medyası (2026-12-15):** Pinterest kullanıcısı = "Panolar" (kullanıcı sayfası; gallery-dl panoları
+  `[6, url, {type: "board"}]` alt listesi olarak verir, `--range` onları sınırlamaz, hepsi bir kerede) + "Pinler". Pano kutusu
+  `kind = "album"` (`_board_item`: ad, pin_count, image_cover_hd_url); çift tık içini açar (`can_enter`), pano bütünüyle ya da
+  içinden seçilenler `<profil klasörü>\<pano adı>` içine iner. X: `x.com/ad` (`_RX_X_USER`, `//` ya da baştan; /status/ hariç)
+  → "Medya" sekmesi `x.com/ad/media`, gönderi anahtarı `tweet_id`, link `x.com/<author.name>/status/<id>`; X ve Instagram
+  `LOGIN_SITES` (çerez ister). Tek tweet linki eskisi gibi önce yt-dlp. X canlı denenmedi (çerez gerekiyor).
+  **Görüntüleyici zemini:** `theme.media_bg()` koyu temada siyah (video gibi); görsel ve 3D onu kullanır. Kenar okları
+  her türde tam yüksekliğin ortasında, daire yarı opak koyu gri (`paint_arrow`).
 - **Transkript ve OCR (transcript.py, screen_text.py, transcript_panel.py, yazit_export.py; varsayılan kapalı,
   `transcript_enabled`):** bilgi çubuğunda "Transkript" düğmesi → sağ panelde (`self.right`, `_tr_panel`) sekmeler
   Konuşma | Ekrandaki yazılar, satıra tıklayınca o ana gider, `_tick` → `set_time`. Konuşma: whisper.cpp **b5907 CPU**

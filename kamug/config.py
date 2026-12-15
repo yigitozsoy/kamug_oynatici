@@ -83,7 +83,7 @@ DEFAULTS = {
     "yt_folder": "",
     "yt_subs": True,            # altyazıları da indir
     "yt_content": "both",       # both | video (sessiz) | audio
-    "yt_parallel": 1,           # oynatma listesi: 1 = sırayla, 3 = aynı anda
+    "yt_parallel": 2,           # indirme sırasında aynı anda inen link sayısı (1-3)
     "yt_link_action": "ask",    # Ctrl+V / sürüklenen link: ask (indirme penceresi) | stream (indirmeden izle)
     "yt_stream_quality": "1080",  # indirmeden izlerken en yüksek çözünürlük
     "pf_mode": "media",         # profil ızgarası: media (video / fotoğraflar) | audio | all (fotoğraf + müzik)

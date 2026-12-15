@@ -38,6 +38,16 @@ def installed(tool="yt-dlp"):
     return os.path.isfile(p) and os.path.getsize(p) > 1_000_000
 
 
+def find_urls(text):
+    """Metindeki bütün linkler, sırayla ve tekrarsız (birden çok link bir kerede yapıştırılınca hepsi sıraya)."""
+    out = []
+    for m in _ANY.finditer(text or ""):
+        u = m.group(0).rstrip(".,;)")
+        if u not in out:
+            out.append(u)
+    return out or ([find_url(text)] if find_url(text) else [])
+
+
 def find_url(text):
     """Metindeki ilk link (yoksa None). yt-dlp YouTube dışında binlerce siteyi ve sayfaya gömülü videoları da
     tanır; "youtu.be/..." gibi http'siz YouTube linkleri de kabul edilir."""
@@ -192,6 +202,8 @@ def download_command(url, folder, quality="best", ffmpeg=None, subs=True, cookie
     cmd = [exe_path(), "--newline", "--no-playlist", "--no-mtime", "--progress",
            "--progress-template", "download:kamug-progress %(progress.downloaded_bytes)s %(progress.total_bytes)s "
                                   "%(progress.total_bytes_estimate)s %(progress.speed)s",
+           "--print", "before_dl:kamug-title %(title).200s",
+           "--print", "before_dl:kamug-thumb %(thumbnail|)s",
            "--print", "after_move:kamug-file %(filepath)s",
            "-o", out] + _common(cookies, impersonate)
     if ffmpeg:
@@ -254,10 +266,27 @@ def blocked(text):
     return "cloudflare" in low or "impersonate" in low or "anti-bot" in low
 
 
+def progress_bytes(line):
+    """İlerleme satırından (inen bayt, toplam bayt | None); ilerleme satırı değilse None."""
+    if not line.startswith("kamug-progress "):
+        return None
+    parts = (line.split()[1:] + [None] * 3)[:3]
+
+    def num(s):
+        try:
+            return float(s)
+        except (TypeError, ValueError):
+            return None
+    got, total, est = (num(x) for x in parts)
+    return got, total or est
+
+
 def parse_line(line):
     """("progress", oran 0-1 | None, hız B/s | None, sıra | None, adet | None) | ("file", yol)
-    | ("phase", "merge") | None"""
+    | ("title", ad) | ("phase", "merge") | None"""
     line = line.strip()
+    if line.startswith("kamug-title "):
+        return ("title", line[len("kamug-title "):].strip())
     if line.startswith("kamug-progress "):
         parts = line.split()[1:]
 
@@ -307,9 +336,10 @@ _NO_VIDEO = ("no video", "no media", "unsupported url", "there is no video", "no
 
 def photo_first(url):
     """Doğrudan fotoğraf gösteren linkler (yt-dlp hiç denenmez): TikTok fotoğraf gönderisi, Pinterest, Reddit
-    galerisi / resmi, Imgur… Diğerlerinde (Instagram, X, Reddit gönderisi) önce video denenir."""
+    galerisi / resmi, Imgur, tek Instagram hikâyesi / öne çıkanı… Diğerlerinde (Instagram, X, Reddit gönderisi) önce video denenir."""
     low = (url or "").lower()
-    return ("tiktok.com/" in low and "/photo/" in low) or any(
+    from .social import ig_story_link
+    return ("tiktok.com/" in low and "/photo/" in low) or ig_story_link(url) or any(
         k in low for k in ("pinterest.", "pin.it/", "i.redd.it/", "preview.redd.it/", "reddit.com/gallery/",
                            "imgur.com/", "flickr.com/", "deviantart.com/"))
 
@@ -320,16 +350,34 @@ def photo_candidate(text):
     return any(k in low for k in _NO_VIDEO) and not blocked(text)
 
 
-def gallery_command(url, folder, cookies="", content="all"):
+def gallery_command(url, folder, cookies="", content="all", ids=None):
     """Gönderideki tüm fotoğraf (ve varsa video) dosyaları folder içine. İnen her dosyanın yolu stdout'a bir satır
-    olarak yazılır ("# yol" = zaten vardı)."""
+    olarak yazılır ("# yol" = zaten vardı). ids: yalnızca bu media_id'ler (öne çıkanın içinden seçilen hikâyeler;
+    dosya adları bütün öne çıkan inmiş gibi kalır, aynı dosya iki kez inmez)."""
     cmd = [gallery_path(), "-D", folder, "--no-mtime", "-o", "output.mode=pipe", "-o", "output.skip=true",
            # kısa, sıralı adlar: tiktok_7240568259186019630_03.jpg (gönderi metni dosya adına girmesin)
-           "-f", "{category}_{tweet_id|post_id|id}{num:?_//>02}.{extension}"]
+           "-f", _gallery_name(url)]
     if cookies:
         cmd += ["--cookies", cookies] if cookies.lower().endswith(".txt") else ["--cookies-from-browser", cookies]
     from .social import gallery_content_args
-    return cmd + gallery_content_args(content) + ["--", url]
+    args = gallery_content_args(content)
+    if ids:
+        vals = []
+        for i in ids:
+            vals += [repr(str(i))] + ([str(int(i))] if str(i).isdigit() else [])
+        expr = f"media_id in ({', '.join(vals)},)"
+        args = ["--filter", f"({args[1]}) and ({expr})" if args else expr]
+    return cmd + args + ["--", url]
+
+
+def _gallery_name(url):
+    """Dosya adı biçimi. Instagram hikâyelerinde gönderi kimliği kişinin kimliğidir ve sıra her gün değişir:
+    ad hikâyenin kendi kimliğinden (instagram_story_3456…jpg), yoksa ikinci hikâye birincinin üstüne "zaten var"
+    sayılırdı. Öne çıkanlar: öne çıkanın kimliği + sıra."""
+    low = (url or "").lower()
+    if "instagram.com/stories/" in low and "/stories/highlights/" not in low:
+        return "{category}_story_{media_id|id}.{extension}"
+    return "{category}_{tweet_id|post_id|id}{num:?_//>02}.{extension}"
 
 
 def parse_gallery_line(line):

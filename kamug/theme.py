@@ -175,6 +175,16 @@ def color(role: str) -> str:
     return pal().get(role, role)
 
 
+def media_bg() -> str:
+    """Görsel / 3D görüntüleyicinin zemini: koyu temalarda video gibi siyah (türden türe geçince zemin bir gri
+    bir siyah olmasın), açık temalarda temanın ikinci zemini."""
+    return "#000000" if is_dark() else color("bg2")
+
+
+def is_dark() -> bool:
+    return qcolor("bg").lightness() < 128
+
+
 def qcolor(role: str):
     """Rol adını (veya #hex / rgba(...) metnini) QColor'a çevirir."""
     from PyQt6.QtGui import QColor

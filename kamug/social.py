@@ -15,16 +15,25 @@ PAGE = 30
 _RX_YT_CH = re.compile(r"youtube\.com/(@[^/?#\s]+|channel/[\w-]+|c/[^/?#\s]+|user/[^/?#\s]+)"
                        r"(?:/(videos|shorts|streams|featured|playlists|live))?/?(?:[?#]|$)", re.I)
 _RX_TT_USER = re.compile(r"tiktok\.com/@([\w.\-]+)/?(?:[?#]|$)", re.I)
-_RX_IG_USER = re.compile(r"instagram\.com/([A-Za-z0-9_.]+)/?(?:(reels|tagged|posts)/?)?(?:[?#]|$)", re.I)
+_RX_IG_USER = re.compile(r"instagram\.com/([A-Za-z0-9_.]+)/?(?:(reels|tagged|posts|highlights)/?)?(?:[?#]|$)", re.I)
+# instagram.com/stories/kullanici/ (hikâyenin kendisi değil, kişinin hikâyeleri) → profil, Hikâyeler sekmesi
+_RX_IG_STORIES = re.compile(r"instagram\.com/stories/([A-Za-z0-9_.]+)/?(?:[?#]|$)", re.I)
 _IG_RESERVED = {"p", "reel", "reels", "stories", "explore", "accounts", "direct", "tv", "about", "legal",
                 "developer", "web", "challenge", "s"}
 _RX_PIN_BOARD = re.compile(r"pinterest\.[a-z.]+/([\w.\-]+)/([\w.\-]+)/?(?:[?#]|$)", re.I)
 _RX_PIN_USER = re.compile(r"pinterest\.[a-z.]+/([\w.\-]+)/?(?:[?#]|$)", re.I)
 _PIN_RESERVED = {"pin", "search", "ideas", "today", "settings", "business", "_"}
+# X / Twitter profili (tek gönderi linki /status/ burada eşleşmez); "netflix.com/ad" gibi adresler eşleşmesin diye
+# alan adı başta ya da // sonrasında olmalı
+_RX_X_USER = re.compile(r"(?:^|//)(?:www\.|mobile\.)?(?:twitter|x)\.com/([A-Za-z0-9_]{1,15})/?"
+                        r"(?:(media|tweets|posts)/?)?(?:[?#]|$)", re.I)
+_X_RESERVED = {"home", "explore", "i", "search", "settings", "notifications", "messages", "intent", "share",
+               "hashtag", "compose", "login", "logout", "signup", "tos", "privacy", "about", "jobs"}
 _RX_REDDIT = re.compile(r"reddit\.com/(r|u|user)/([\w\-]+)/?(?:(top|new|hot|submitted)/?)?(?:[?#]|$)", re.I)
 
-SITE_NAMES = {"youtube": "YouTube", "tiktok": "TikTok", "instagram": "Instagram", "pinterest": "Pinterest",
-              "reddit": "Reddit"}
+SITE_NAMES = {"youtube": "YouTube", "tiktok": "TikTok", "instagram": "Instagram", "twitter": "X",
+              "pinterest": "Pinterest", "reddit": "Reddit"}
+LOGIN_SITES = ("instagram", "twitter")       # oturumsuz liste vermeyen siteler (tarayıcı çerezi gerekir)
 
 
 def profile_info(url):
@@ -44,22 +53,28 @@ def profile_info(url):
     if m:
         return {"site": "tiktok", "user": "@" + m.group(1), "tool": "yt-dlp",
                 "tabs": [("posts", f"https://www.tiktok.com/@{m.group(1)}")]}
+    m = _RX_IG_STORIES.search(u)
+    if m and m.group(1).lower() not in ("highlights", "me"):
+        return _ig_profile(m.group(1), "stories")
     m = _RX_IG_USER.search(u)
     if m and m.group(1).lower() not in _IG_RESERVED:
-        base = f"https://www.instagram.com/{m.group(1)}/"
-        tabs = [("posts", base + "posts/"), ("reels", base + "reels/")]
-        if (m.group(2) or "").lower() == "reels":
-            tabs.reverse()
-        return {"site": "instagram", "user": "@" + m.group(1), "tool": "gallery", "tabs": tabs}
+        return _ig_profile(m.group(1), (m.group(2) or "").lower())
+    m = _RX_X_USER.search(u)
+    if m and m.group(1).lower() not in _X_RESERVED:
+        # gallery-dl yalnızca dosyaları verir: medya sekmesi kişinin fotoğraf / videolu gönderileri
+        return {"site": "twitter", "user": "@" + m.group(1), "tool": "gallery",
+                "tabs": [("media", f"https://x.com/{m.group(1)}/media")]}
     if "pinterest." in low:
         m = _RX_PIN_BOARD.search(u)
         if m and m.group(1).lower() not in _PIN_RESERVED:
-            return {"site": "pinterest", "user": m.group(2), "tool": "gallery", "tabs": [("pins", u)]}
+            if m.group(2).lower() in ("pins", "_saved", "_created", "boards"):
+                return _pin_profile(m.group(1), "pins" if m.group(2).lower() == "pins" else "boards")
+            # pano (albüm): pinleri; yanında sahibinin panoları
+            return {"site": "pinterest", "user": m.group(2), "tool": "gallery",
+                    "tabs": [("pins", u), ("boards", f"https://www.pinterest.com/{m.group(1)}/")]}
         m = _RX_PIN_USER.search(u)
         if m and m.group(1).lower() not in _PIN_RESERVED:
-            # kullanıcı sayfası panoları döndürür (her biri ayrı liste): pinlerinin hepsi /pins/ altında
-            return {"site": "pinterest", "user": m.group(1), "tool": "gallery",
-                    "tabs": [("pins", f"https://www.pinterest.com/{m.group(1)}/pins/")]}
+            return _pin_profile(m.group(1))
     m = _RX_REDDIT.search(u)
     if m:
         kind = "r/" if m.group(1).lower() == "r" else "u/"
@@ -67,7 +82,32 @@ def profile_info(url):
     return None
 
 
-USER_SITES = ("youtube", "tiktok", "instagram", "pinterest", "reddit")
+def _pin_profile(user, want="boards"):
+    """Pinterest kullanıcısı: panoları (albümler; kullanıcı sayfası her panoyu ayrı liste olarak verir) ve bütün
+    pinleri (/pins/)."""
+    tabs = [("boards", f"https://www.pinterest.com/{user}/"), ("pins", f"https://www.pinterest.com/{user}/pins/")]
+    tabs.sort(key=lambda tb: tb[0] != want)
+    return {"site": "pinterest", "user": user, "tool": "gallery", "tabs": tabs}
+
+
+def _ig_profile(user, want=""):
+    """Instagram profili: gönderiler, reels, hikâyeler (24 saatlik), öne çıkanlar. Linkteki sekme önce."""
+    base = f"https://www.instagram.com/{user}/"
+    tabs = [("posts", base + "posts/"), ("reels", base + "reels/"),
+            ("stories", f"https://www.instagram.com/stories/{user}/"), ("highlights", base + "highlights/")]
+    tabs.sort(key=lambda tb: tb[0] != want)
+    return {"site": "instagram", "user": "@" + user, "tool": "gallery", "tabs": tabs}
+
+
+def ig_story_link(url):
+    """Tek bir hikâye ya da öne çıkan linki mi (instagram.com/stories/highlights/1/, /stories/ad/123/,
+    paylaşım linki /s/aGlnaGxpZ2h0…)? Bunlar fotoğraf gönderisi gibi gallery-dl ile açılır."""
+    low = (url or "").lower()
+    return "instagram.com/" in low and (bool(re.search(r"instagram\.com/stories/[^/?#]+/\d+", low))
+                                        or "instagram.com/s/aglnagxpz2h0" in low)
+
+
+USER_SITES = ("youtube", "tiktok", "instagram", "twitter", "pinterest", "reddit")
 
 
 def profile_url(site, name):
@@ -89,6 +129,8 @@ def profile_url(site, name):
         return f"https://www.instagram.com/{n}/"
     if site == "pinterest":
         return f"https://www.pinterest.com/{n}/"
+    if site == "twitter":
+        return f"https://x.com/{n}"
     if site == "reddit":
         return f"https://www.reddit.com/{kind}/{n}/"
     return None
@@ -224,23 +266,65 @@ def _load_json(text):
             return []
 
 
-def parse_gallery_json(text, site=""):
+def _board_item(url, kw):
+    """Pinterest panosu (gallery-dl alt listesi) → albüm kutusu: adı, pin sayısı, kapak resmi."""
+    cov = kw.get("cover_images") if isinstance(kw.get("cover_images"), dict) else {}
+    thumb = kw.get("image_cover_hd_url") or next(
+        (cov[k].get("url") for k in ("236x", "200x150") if isinstance(cov.get(k), dict) and cov[k].get("url")),
+        "") or kw.get("image_cover_url") or ""
+    date = ""      # "Fri, 28 Aug 2026 18:02:14 +0000" (ay adı İngilizce; strptime yerele bağlı olduğu için elle)
+    parts = str(kw.get("created_at") or "").split()
+    months = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+    if len(parts) >= 4 and parts[1].isdigit() and parts[3].isdigit() and parts[2].lower()[:3] in months:
+        date = f"{parts[3]}{months.index(parts[2].lower()[:3]) + 1:02d}{int(parts[1]):02d}"
+    return {"id": "board_" + str(kw.get("id") or url), "title": _clean(kw.get("name") or url, 120), "url": url,
+            "thumb": thumb, "duration": None, "views": None, "date": date, "kind": "album",
+            "files": int(_num(kw.get("pin_count")) or 0), "media": [], "time": "", "media_id": ""}
+
+
+def _local_hm(utc):
+    """gallery-dl tarihi ("2025-03-01 10:00:00", UTC) → yerel saat "13:00" (hikâyenin atıldığı saat)."""
+    import calendar
+    try:
+        return time.strftime("%H:%M", time.localtime(calendar.timegm(time.strptime(str(utc)[:19],
+                                                                                   "%Y-%m-%d %H:%M:%S"))))
+    except (ValueError, OverflowError):
+        return ""
+
+
+def parse_gallery_json(text, site="", split=False):
     """gallery-dl -j çıktısı → (gönderiler, dosya sayısı). Aynı gönderinin dosyaları birleştirilir.
     gönderi: parse_profile_line öğesi gibi + media: [(link, uzantı)] (fotoğraf / video / müzik)."""
     data = _load_json(text)
     posts, order, n = {}, [], 0
     for msg in data if isinstance(data, list) else []:
-        # 3 = dosya; 6 = alt liste (ör. kullanıcının panoları) atlanır, yoksa her pano bir "gönderi" olurdu
+        # 3 = dosya; 6 = alt liste: Pinterest panosu bir albüm kutusu olur, başka alt listeler atlanır
+        if isinstance(msg, list) and len(msg) >= 3 and msg[0] == 6 and isinstance(msg[2], dict) \
+                and msg[2].get("type") == "board" and isinstance(msg[1], str):
+            b = _board_item(msg[1], msg[2])
+            if b["id"] not in posts:
+                posts[b["id"]] = b
+                order.append(b["id"])
+            continue
         if not isinstance(msg, list) or len(msg) < 3 or msg[0] != 3 or not isinstance(msg[1], str):
             continue
         link, kw = msg[1], msg[2] if isinstance(msg[2], dict) else {}
         n += 1
-        key = str(next((kw[k] for k in ("post_shortcode", "post_id", "shortcode", "pin_id", "id") if kw.get(k)),
-                       link))
+        # split: öne çıkanın içi açıldı, her hikâyesi ayrı kutu (indirirken media_id ile süzülür)
+        story = site == "instagram" and (kw.get("type") == "story" or split) and kw.get("media_id")
+        if story:       # hikâyelerin hepsi aynı "gönderi"de gelir: her hikâye ayrı kutu olsun, ayrı seçilsin
+            key = "story_" + str(kw["media_id"])
+        else:           # öne çıkan: gönderi = tek bir öne çıkan (içindeki hikâyelerle birlikte)
+            key = str(next((kw[k] for k in ("post_shortcode", "post_id", "tweet_id", "shortcode", "pin_id", "id")
+                            if kw.get(k)), link))
         ext = str(kw.get("extension") or link.split("?", 1)[0].rsplit(".", 1)[-1]).lower()
         p = posts.get(key)
         if p is None:
             page = kw.get("post_url") or ""
+            if story and kw.get("type") == "story":
+                owner = kw.get("user") if isinstance(kw.get("user"), dict) else {}
+                user = kw.get("username") or owner.get("username") or "_"
+                page = f"https://www.instagram.com/stories/{user}/{kw['media_id']}/"
             if not page and site == "instagram" and kw.get("post_shortcode"):
                 page = f"https://www.instagram.com/p/{kw['post_shortcode']}/"
             if not page and site == "pinterest" and kw.get("id"):
@@ -248,15 +332,21 @@ def parse_gallery_json(text, site=""):
             if not page and site == "tiktok" and kw.get("id"):
                 user = (kw.get("author") or {}).get("uniqueId") if isinstance(kw.get("author"), dict) else ""
                 page = f"https://www.tiktok.com/@{user or '_'}/photo/{kw['id']}"
+            if not page and site == "twitter" and kw.get("tweet_id"):
+                au = kw.get("author") if isinstance(kw.get("author"), dict) else {}
+                page = f"https://x.com/{au.get('name') or 'i'}/status/{kw['tweet_id']}"
             perm = kw.get("permalink") or ""
             if not page and site == "reddit" and perm:
                 page = "https://www.reddit.com" + perm if perm.startswith("/") else perm
             date = str(kw.get("date") or "")[:10].replace("-", "")
-            title = kw.get("description") or kw.get("title") or kw.get("grid_title") or kw.get("caption") or key
+            title = "" if story else (kw.get("highlight_title") or kw.get("description") or kw.get("title")
+                                      or kw.get("grid_title") or kw.get("caption") or kw.get("content") or key)
             p = {"id": key, "title": _clean(title), "url": page or link, "thumb": "",
                  "duration": _num(kw.get("video_duration") or kw.get("duration")),
                  "views": _num(kw.get("video_view_count") or kw.get("view_count") or kw.get("likes")),
-                 "date": date if date.isdigit() else "", "kind": "photo", "files": 0, "media": []}
+                 "date": date if date.isdigit() else "", "kind": "photo", "files": 0, "media": [],
+                 "time": _local_hm(kw.get("date")) if story else "",
+                 "media_id": str(kw.get("media_id") or "") if story else ""}
             posts[key] = p
             order.append(key)
         p["media"].append((link, ext))
@@ -271,6 +361,8 @@ def parse_gallery_json(text, site=""):
             th = pin or kw.get("display_url") or kw.get("thumbnail") or kw.get("thumbnail_url") or ""
             if not th and ext not in VIDEO_EXT and ext not in AUDIO_EXT:
                 th = link
+                if "pbs.twimg.com/" in th and "name=orig" in th:
+                    th = th.replace("name=orig", "name=small")     # ızgaraya küçüğü yeter
             p["thumb"] = th
     return [posts[k] for k in order], n
 
@@ -286,16 +378,29 @@ def gallery_errors(text):
 
 
 def post_media(text):
-    """Tek gönderinin gallery-dl -j çıktısı → (fotoğraf linkleri, müzik linki ya da None). TikTok collage'ında
-    müzik dosya olarak gelmezse gönderi bilgisindeki music.playUrl kullanılır (dinlemek için)."""
-    posts, _n = parse_gallery_json(text)
-    photos, music = [], None
-    for p in posts:
-        for link, ext in p["media"]:
-            if ext in AUDIO_EXT:
-                music = music or link
-            elif ext not in VIDEO_EXT:
-                photos.append(link)
+    """Tek gönderinin gallery-dl -j çıktısı → (fotoğraf linkleri, müzik linki ya da None)."""
+    slides, music = post_slides(text)
+    return [s["img"] for s in slides if not s["video"]], music
+
+
+def post_slides(text):
+    """Tek gönderinin gallery-dl -j çıktısı → (kareler, müzik linki ya da None). Kare: {img, video}; videoda img
+    kapak resmidir (Instagram hikâyesi / öne çıkan), video oynatılacak adres. TikTok collage'ında müzik dosya
+    olarak gelmezse gönderi bilgisindeki music.playUrl kullanılır (dinlemek için)."""
+    data = _load_json(text)
+    slides, music = [], None
+    for msg in data if isinstance(data, list) else []:
+        if not isinstance(msg, list) or len(msg) < 3 or msg[0] != 3 or not isinstance(msg[1], str):
+            continue
+        link, kw = msg[1], msg[2] if isinstance(msg[2], dict) else {}
+        ext = str(kw.get("extension") or link.split("?", 1)[0].rsplit(".", 1)[-1]).lower()
+        if ext in AUDIO_EXT:
+            music = music or link
+        elif ext in VIDEO_EXT:
+            if not link.startswith("ytdl:"):
+                slides.append({"img": kw.get("display_url") or kw.get("thumbnail") or "", "video": link})
+        else:
+            slides.append({"img": link, "video": None})
     if music is None:
         data = _load_json(text)
         for msg in data if isinstance(data, list) else []:
@@ -304,7 +409,7 @@ def post_media(text):
             if mu.get("playUrl"):
                 music = mu["playUrl"]
                 break
-    return photos, music
+    return slides, music
 
 
 THUMB_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "

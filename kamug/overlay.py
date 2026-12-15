@@ -53,7 +53,9 @@ def paint_arrow(p, rect, side, alpha=1.0, hover=False, pressed=False):
         return
     p.save()
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(0, 0, 0, int((150 if pressed else 125 if hover else 90) * alpha)))
+    # zemin ne olursa olsun (siyah video, açık renkli görsel) aynı görünsün: neredeyse opak koyu gri daire
+    shade = 58 if pressed else 48 if hover else 34
+    p.setBrush(QColor(shade, shade, shade, int(215 * alpha)))
     p.drawEllipse(rect)
     pm = icons.pixmap("chevron_left" if side == "prev" else "chevron_right", WHITE, 64)
     isz = 30
@@ -826,9 +828,8 @@ class PlayerOverlay(QWidget):
         from . import layout_prefs as lp
         if self.pip or self.mode not in (self.MODE_VIDEO, self.MODE_AUDIO) or not lp.get("edge_arrows"):
             return {}
-        top = self.top.geometry().bottom() if self.top.isVisible() else 0
-        bottom = self.controls.geometry().top() if self.controls.isVisible() else self.height()
-        rects = arrow_rects(self.width(), max(ARROW_SIZE, bottom - top), top)
+        # tam yüksekliğin ortası: görseldeki okla aynı yerde dursun, kontrol çubuğu açılıp kapanınca kaymasın
+        rects = arrow_rects(self.width(), self.height())
         return {k: r for k, r in rects.items() if self._arrows.get(k)}
 
     def _arrow_at(self, pos):

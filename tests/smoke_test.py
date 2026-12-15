@@ -481,12 +481,76 @@ def _social_core():
         [[3, f"https://t/{i}.jpeg", {"id": "7", "extension": "jpeg"}] for i in range(3)]
         + [[3, "https://t/a.mp3", {"id": "7", "extension": "mp3"}]]))
     assert len(photos) == 3 and music == "https://t/a.mp3"
+    # Instagram hikâyeleri (her hikâye ayrı kutu) ve öne çıkanlar (her öne çıkan tek kutu)
+    ig = pi("https://www.instagram.com/biri/")
+    assert [k for k, _u in ig["tabs"]] == ["posts", "reels", "stories", "highlights"], ig
+    assert ig["tabs"][2][1] == "https://www.instagram.com/stories/biri/"
+    assert pi("https://www.instagram.com/stories/biri/")["tabs"][0][0] == "stories"
+    assert pi("https://www.instagram.com/biri/highlights/")["tabs"][0][0] == "highlights"
+    assert pi("https://www.instagram.com/stories/highlights/123/") is None
+    assert social.ig_story_link("https://www.instagram.com/stories/highlights/123/")
+    assert social.ig_story_link("https://www.instagram.com/stories/biri/3456/")
+    assert not social.ig_story_link("https://www.instagram.com/stories/biri/")
     from kamug import ytdl
+    assert ytdl.photo_first("https://www.instagram.com/stories/highlights/123/")
+    st = {"type": "story", "post_id": "99", "post_shortcode": "S", "username": "biri",
+          "post_url": "https://www.instagram.com/stories/biri/", "date": "2025-03-01 10:00:00"}
+    hl = {"type": "highlight", "post_id": "7", "post_shortcode": "H", "highlight_title": "Tatil",
+          "post_url": "https://www.instagram.com/stories/highlights/7/"}
+    data = [[3, "https://c/s1.jpg", dict(st, media_id="11", extension="jpg")],
+            [3, "https://c/s2.mp4", dict(st, media_id="12", extension="mp4", display_url="https://c/s2.jpg",
+                                         video_url="https://c/s2.mp4")],
+            [3, "https://c/h1.jpg", dict(hl, media_id="21", extension="jpg")],
+            [3, "https://c/h2.mp4", dict(hl, media_id="22", extension="mp4", display_url="https://c/h2.jpg")]]
+    posts, n = social.parse_gallery_json(json.dumps(data), "instagram")
+    assert [p["id"] for p in posts] == ["story_11", "story_12", "H"], posts
+    assert posts[0]["url"] == "https://www.instagram.com/stories/biri/11/" and posts[0]["title"] == ""
+    assert posts[0]["time"] and posts[1]["kind"] == "video" and posts[1]["thumb"] == "https://c/s2.jpg"
+    assert posts[2]["title"] == "Tatil" and posts[2]["files"] == 2 and posts[2]["kind"] == "video"
+    assert posts[2]["url"] == "https://www.instagram.com/stories/highlights/7/"
+    slides, music = social.post_slides(json.dumps(data[2:]))
+    assert slides == [{"img": "https://c/h1.jpg", "video": None},
+                      {"img": "https://c/h2.jpg", "video": "https://c/h2.mp4"}] and music is None, slides
+    # öne çıkanın içi: her hikâye ayrı kutu, link öne çıkanın kendisi, indirme media_id ile süzülür
+    sub, _n = social.parse_gallery_json(json.dumps(data[2:]), "instagram", split=True)
+    assert [p["id"] for p in sub] == ["story_21", "story_22"] and sub[1]["kind"] == "video", sub
+    assert sub[0]["url"] == "https://www.instagram.com/stories/highlights/7/" and sub[0]["media_id"] == "21"
+    fg = ytdl.gallery_command(sub[0]["url"], TMP, "", "photos", ids=["21"])
+    fe = fg[fg.index("--filter") + 1]
+    assert eval(fe, {}, {"extension": "jpg", "media_id": 21}) and not eval(fe, {}, {"extension": "jpg",
+                                                                                   "media_id": "22"}), fe
+    # Pinterest panoları (albüm kutusu) ve X / Twitter medyası
+    pb = pi("https://www.pinterest.com/biri/")
+    assert [k for k, _u in pb["tabs"]] == ["boards", "pins"], pb
+    assert [k for k, _u in pi("https://tr.pinterest.com/biri/pano/")["tabs"]] == ["pins", "boards"]
+    assert pi("https://www.pinterest.com/biri/pins/")["tabs"][0][0] == "pins"
+    bj = [[6, "https://www.pinterest.com/biri/pano/", {"type": "board", "id": "5", "name": "Pano", "pin_count": 12,
+                                                        "image_cover_hd_url": "https://i/c.jpg",
+                                                        "created_at": "Fri, 28 Aug 2026 18:02:14 +0000"}],
+          [6, "https://x/alt", {"type": "user"}]]
+    bp, bn = social.parse_gallery_json(json.dumps(bj), "pinterest")
+    assert bn == 0 and len(bp) == 1 and bp[0]["kind"] == "album" and bp[0]["files"] == 12, bp
+    assert bp[0]["date"] == "20260828" and bp[0]["thumb"] == "https://i/c.jpg" and bp[0]["title"] == "Pano"
+    xi = pi("https://x.com/biri")
+    assert xi["site"] == "twitter" and xi["tabs"][0][1] == "https://x.com/biri/media", xi
+    assert pi("https://twitter.com/biri/media")["user"] == "@biri"
+    assert pi("https://x.com/biri/status/1") is None and pi("https://netflix.com/biri") is None
+    assert pi("https://x.com/home") is None and social.profile_url("twitter", "@biri") == "https://x.com/biri"
+    tw = {"tweet_id": 77, "content": "Tweet", "author": {"name": "biri"}, "date": "2025-01-02 03:04:05"}
+    xp, xn = social.parse_gallery_json(json.dumps(
+        [[3, "https://pbs.twimg.com/media/A?format=jpg&name=orig", dict(tw, num=1, extension="jpg")],
+         [3, "https://video.twimg.com/v.mp4", dict(tw, num=2, extension="mp4")]]), "twitter")
+    assert xn == 2 and len(xp) == 1 and xp[0]["url"] == "https://x.com/biri/status/77", xp
+    assert xp[0]["kind"] == "video" and xp[0]["thumb"].endswith("name=small") and xp[0]["title"] == "Tweet"
+    sg = ytdl.gallery_command("https://www.instagram.com/stories/biri/11/", TMP)
+    assert "{media_id|id}" in sg[sg.index("-f") + 1]
+    hg = ytdl.gallery_command("https://www.instagram.com/stories/highlights/7/", TMP)
+    assert "{media_id" not in hg[hg.index("-f") + 1]
     g = ytdl.gallery_command("https://www.tiktok.com/@a/photo/7", TMP, "", "music")
     assert "--filter" in g and "extension in" in g[g.index("--filter") + 1]
     assert "--filter" not in ytdl.gallery_command("https://x/1", TMP)
     # Pinterest kullanıcısı panolar yerine pinler; TikTok süresiz öğe = fotoğraf gönderisi; gallery-dl hataları
-    assert pi("https://www.pinterest.com/biri/")["tabs"][0][1].endswith("/biri/pins/")
+    assert pi("https://www.pinterest.com/biri/")["tabs"][1][1].endswith("/biri/pins/")
     tk = social.parse_profile_line("kamug-item " + json.dumps(
         {"id": "9", "title": "x", "url": "https://www.tiktok.com/@a/video/9"}), "tiktok")[1]
     assert tk["kind"] == "photo", tk
@@ -1242,9 +1306,9 @@ def gui_tests(done):
         assert "3 / 3" in d.lbl_sum.text() and "60.0 MB" in d.lbl_sum.text(), d.lbl_sum.text()
         d._cell_clicked(1, d.COL_TITLE)            # 2. videoyu çıkar
         assert "2 / 3" in d.lbl_sum.text() and "40.0 MB" in d.lbl_sum.text(), d.lbl_sum.text()
-        d.cmb_mode.setCurrentIndex(1)              # aynı anda
+        d.cmb_par.setCurrentIndex(d.cmb_par.findData(3))   # aynı anda 3
         d._start()
-        assert d.downloading and d.parallel == 3
+        assert len(d.queue) == 2 and not d.list_mode and d.ed_url.text() == "", (len(d.queue), d.list_mode)
 
     @step(2500, "oynatma listesi: yalnızca seçilenler indi, ilki açıldı")
     def _():
@@ -1253,6 +1317,44 @@ def gui_tests(done):
         assert names == ["001 - Video 1.mp4", "003 - Video 3.mp4"], names
         assert w.current.name == "001 - Video 1.mp4", w.current.name
         assert not state["yt_list"].isVisible()
+
+    @step(10, "indirme sırası: İndir / Enter açmadan sıraya ekler, kutu boşalır, birden çok link")
+    def _():
+        from kamug import ytdl
+        from kamug.ytdl_dialog import DownloadDialog
+        assert ytdl.find_urls("a https://x.com/1 b https://y.com/2, https://x.com/1") == ["https://x.com/1",
+                                                                                       "https://y.com/2"]
+        assert ytdl.parse_line("kamug-title Başlık") == ("title", "Başlık")
+        stub = os.path.join(TMP, "fake_ytdlp.py")
+        ytdl.download_command = lambda url, folder, q, ff=None, **kw: [
+            sys.executable, stub, os.path.join(folder, "Sira " + url[-1] + ".mp4"), "--imp"]
+        state["q_before"] = w.current.name
+        d = DownloadDialog(w, "")
+        d.show()
+        d.ed_url.setText("https://example.com/v1 https://example.com/v2\nhttps://example.com/v1")
+        d._enter()
+        assert len(d.queue) == 2 and d.ed_url.text() == "" and len(d.rows) == 2, len(d.queue)
+        d.ed_url.setText("https://example.com/v3")
+        d.btn_dl.click()
+        d.ed_url.setText("https://example.com/v3")
+        d._enter()                                  # zaten sırada: eklenmez
+        assert len(d.queue) == 3, len(d.queue)
+        state["yt_q"] = d
+
+    @step(3000, "indirme sırası: hepsi indi, hiçbiri açılmadı, pencere açık")
+    def _():
+        d = state["yt_q"]
+        assert [j.state for j in d.queue] == ["done"] * 3, [(j.state, j.out[-200:]) for j in d.queue]
+        names = sorted(n for n in os.listdir(os.path.join(TMP, "indirilen")) if n.startswith("Sira"))
+        assert names == ["Sira 1.mp4", "Sira 2.mp4", "Sira 3.mp4"], names
+        assert w.current.name == state["q_before"] and d.isVisible() and d.btn_open_folder.isVisibleTo(d)
+        assert "3" in d.lbl_status.text(), d.lbl_status.text()
+        row = d.rows[d.queue[0]]
+        assert row.b_open.isVisibleTo(row) and not row.b_retry.isVisibleTo(row) and row.title.text() == "Sira 1.mp4"
+        assert d.btn_clear.isVisibleTo(d) and not d.btn_stop_all.isVisibleTo(d)
+        d._queue_clear()
+        assert not d.queue and not d.rows and d.lbl_empty.isVisibleTo(d)
+        d.close()
         prefs.data["yt_enabled"] = False
         w.apply_personalization()
 
@@ -1417,7 +1519,7 @@ def gui_tests(done):
     @step(1500, "collage önizlemesi: 3 fotoğraf, müzik var, fotoğraf yüklendi")
     def _():
         d = state["post"]
-        assert len(d.photos) == 3 and d.music, (d.photos, d.music)
+        assert len(d.slides) == 3 and d.music and not any(x["video"] for x in d.slides), (d.slides, d.music)
         assert d.lbl_count.text() == "1 / 3" and d.btn_music.isEnabled() and d.btn_dl["music"].isVisibleTo(d)
         assert d.images.get(0) is not None and not d.images[0].isNull(), d.images
         d.show_index(2)

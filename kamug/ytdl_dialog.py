@@ -1,20 +1,30 @@
-"""Linkten indir penceresi: video linki (YouTube ya da başka site) → bilgi (ad, süre, boyut) → seçilen kalitede
-indir → kamug'da aç. Oynatma listesinde videolar tek tek seçilir, sırayla ya da aynı anda indirilir."""
+"""Linkten indir penceresi. Üstte link çubuğu: link yapıştırıp Enter (ya da İndir) → indirme sırasına girer, kutu
+boşalır, sıradaki yapıştırılır. "İndir ve aç" inince kamug'da açar, "İndirmeden izle" internetten oynatır.
+Oynatma listesinde videolar tek tek seçilip sıraya eklenir. Pencere kapansa da sıra arka planda iner
+(pencere tek örnek, window.open_link_dialog yeniden gösterir)."""
+import html
 import os
+import subprocess
 import threading
 import time
 
-from PyQt6.QtCore import QObject, QProcess, QProcessEnvironment, Qt, QTimer, pyqtSignal
-from PyQt6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView, QLabel,
-                             QLineEdit, QProgressBar, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout)
+from PyQt6.QtCore import QObject, QPoint, QProcess, QProcessEnvironment, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPixmap
+from PyQt6.QtWidgets import (QAbstractItemView, QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout,
+                             QHeaderView, QLabel, QLineEdit, QProgressBar, QPushButton, QScrollArea, QSizePolicy,
+                             QTableWidget, QTableWidgetItem, QToolButton, QToolTip, QVBoxLayout, QWidget)
 
-from . import ytdl
+from . import icons, theme as _theme, ytdl
 from .config import prefs
 from .i18n import t
-from .widgets import ElidedLabel, ThemedDialog
+from .theme import theme
+from .widgets import ElidedLabel, ThemedDialog, ToggleSwitch
 
 CONTENTS = ["both", "video", "audio"]
-PARALLEL = 3            # "aynı anda" seçilince en çok kaç video birlikte iner
+PARALLELS = (1, 2, 3)   # sırada aynı anda inen link sayısı seçenekleri
+R = 8                   # pencerede bütün köşe yuvarlaklıkları
+H = 34                  # düğme / kutu yüksekliği
+H_BIG = 42              # link çubuğu ve İndir düğmesi
 
 
 def _mb(b):
@@ -58,6 +68,11 @@ class _Job(QObject):
         self.frac = 0.0
         self.speed = None
         self.path = None
+        self.title = ""                 # yt-dlp indirmeye başlarken yazar (sıradaki satırda gösterilir)
+        self.thumb = ""                 # küçük resim adresi (yt-dlp yazar)
+        self.got = self.total = None    # inen / toplam bayt
+        self.url = ""
+        self.batch = None               # birlikte eklenenler ({"open": bool, "jobs": [...]}); "İndir ve aç" için
         self.out = ""
         self.state = "wait"             # wait | run | merge | retry | done | fail | cancel
         self.proc = None
@@ -86,6 +101,12 @@ class _Job(QObject):
                 if f and f not in self.paths:
                     self.paths.append(f)
                 continue
+            b = ytdl.progress_bytes(line)
+            if b is not None:
+                self.got, self.total = b
+            if line.startswith("kamug-thumb "):
+                self.thumb = line[len("kamug-thumb "):].strip()
+                continue
             r = ytdl.parse_line(line)
             if r is None:
                 continue
@@ -94,6 +115,8 @@ class _Job(QObject):
                 self.state = "run"
             elif r[0] == "phase":
                 self.state = "merge"
+            elif r[0] == "title":
+                self.title = r[1]
             elif r[0] == "file" and (self.path is None or not os.path.exists(self.path)):
                 self.path = r[1]
         self.changed.emit(self)
@@ -148,116 +171,434 @@ class _Job(QObject):
             self.state = "cancel"
 
 
+# ---------------------------------------------------------------------- görünüm
+def _chevron(color):
+    """Açılır kutu oku: stil sayfası resim dosyası ister → temanın renginde PNG (önbellekte bir kez çizilir)."""
+    from .config import DATA_DIR
+    path = os.path.join(DATA_DIR, "ui", f"expand_{color.strip('#')}.png")
+    if not os.path.exists(path):
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            icons.icon("expand_more", color, 32).pixmap(32, 32).save(path)
+        except Exception:
+            return ""
+    return path.replace("\\", "/")
+
+
+def _style():
+    """Pencerenin kendi stil sayfası: tek köşe yuvarlaklığı (R), tek yükseklik (H), kenarlıksız dolu kutular."""
+    c = _theme.pal()
+    dark = _theme.current_name() == "dark"
+    bg = c["bg"]
+    field = _theme._shade(bg, 0.085) if dark else _theme._shade(bg, -0.045)
+    hover = _theme._shade(bg, 0.15) if dark else _theme._shade(bg, -0.09)
+    track = _theme._shade(bg, 0.2) if dark else _theme._shade(bg, -0.12)
+    card_hover = _theme._shade(bg, 0.11) if dark else _theme._shade(bg, -0.065)
+    chev = _chevron(c["text2"])
+    arrow = f"image: url({chev}); width: 14px; height: 14px;" if chev else ""
+    return f"""
+QDialog#DownloadDialog {{ background: {bg}; }}
+#DownloadDialog QLabel {{ font-size: 13px; color: {c['text']}; }}
+#DownloadDialog QLabel#Muted {{ color: {c['text2']}; font-size: 12px; }}
+#DownloadDialog QLabel#Head {{ font-size: 14px; font-weight: 600; }}
+#DownloadDialog QLabel#RowTitle {{ font-size: 13px; font-weight: 500; }}
+#DownloadDialog QLabel#Empty {{ color: {c['text3']}; font-size: 13px; }}
+#DownloadDialog QLineEdit, #DownloadDialog QComboBox {{
+    background: {field}; color: {c['text']}; border: 1px solid transparent; border-radius: {R}px;
+    padding: 0px 10px; min-height: {H - 2}px; max-height: {H - 2}px; font-size: 13px;
+    selection-background-color: {c['selected']};
+}}
+#DownloadDialog QLineEdit#LinkBar {{
+    min-height: {H_BIG - 2}px; max-height: {H_BIG - 2}px; padding: 0px 14px; font-size: 14px;
+}}
+#DownloadDialog QLineEdit:focus, #DownloadDialog QComboBox:focus {{ border: 1px solid {c['text3']}; }}
+#DownloadDialog QComboBox:hover {{ background: {hover}; }}
+#DownloadDialog QComboBox {{ padding-right: 28px; }}
+#DownloadDialog QComboBox::drop-down {{ border: none; width: 28px; subcontrol-position: center right; }}
+#DownloadDialog QComboBox::down-arrow {{ {arrow} }}
+#DownloadDialog QComboBox QAbstractItemView {{
+    background: {c['card']}; border: 1px solid {c['divider']}; border-radius: {R}px; padding: 4px;
+    selection-background-color: {hover}; selection-color: {c['text']}; outline: none;
+}}
+#DownloadDialog QPushButton {{
+    background: {field}; color: {c['text']}; border: none; border-radius: {R}px; padding: 0px 14px;
+    min-height: {H}px; max-height: {H}px; font-size: 13px; font-weight: 500;
+}}
+#DownloadDialog QPushButton:hover {{ background: {hover}; }}
+#DownloadDialog QPushButton:disabled {{ color: {c['text3']}; }}
+#DownloadDialog QPushButton#Primary {{ background: {c['button_bg']}; color: {c['button_fg']}; font-weight: 600; }}
+#DownloadDialog QPushButton#Primary:hover {{ background: {'#d9d9d9' if dark else '#272727'}; }}
+#DownloadDialog QPushButton#Primary:disabled {{ background: {field}; color: {c['text3']}; }}
+#DownloadDialog QPushButton#Big {{
+    background: {c['button_bg']}; color: {c['button_fg']}; font-weight: 600;
+    min-height: {H_BIG}px; max-height: {H_BIG}px; padding: 0px 24px; font-size: 14px;
+}}
+#DownloadDialog QPushButton#Big:hover {{ background: {'#d9d9d9' if dark else '#272727'}; }}
+#DownloadDialog QPushButton#Big:disabled {{ background: {field}; color: {c['text3']}; }}
+#DownloadDialog QPushButton#Ghost {{ background: transparent; color: {c['text2']}; padding: 0px 10px; }}
+#DownloadDialog QPushButton#Ghost:hover {{ background: {field}; color: {c['text']}; }}
+#DownloadDialog QPushButton#Ghost:disabled {{ color: {c['text3']}; }}
+#DownloadDialog QToolButton {{ background: transparent; border: none; border-radius: {R}px; }}
+#DownloadDialog QToolButton:hover {{ background: {hover}; }}
+#DownloadDialog QToolButton#Info:hover {{ background: transparent; }}
+#DownloadDialog QFrame#Card {{ background: {field}; border-radius: {R}px; }}
+#DownloadDialog QFrame#Card:hover {{ background: {card_hover}; }}
+#DownloadDialog QScrollArea {{ background: transparent; border: none; }}
+#DownloadDialog QWidget#QueueBox {{ background: transparent; }}
+#DownloadDialog QTableWidget {{
+    background: {field}; border: none; border-radius: {R}px; gridline-color: transparent; outline: none;
+    padding: 4px;
+}}
+#DownloadDialog QTableWidget::item {{ padding: 2px 6px; border: none; }}
+#DownloadDialog QHeaderView::section {{
+    background: transparent; color: {c['text2']}; border: none; padding: 6px; font-size: 12px; font-weight: 500;
+}}
+#DownloadDialog QTableCornerButton::section {{ background: transparent; border: none; }}
+#DownloadDialog QProgressBar {{
+    background: {track}; border: none; border-radius: 2px; min-height: 4px; max-height: 4px;
+}}
+#DownloadDialog QProgressBar::chunk {{ background: {c['text']}; border-radius: 2px; }}
+"""
+
+
+def _rounded(pm, w, h, radius=R):
+    """Resmi w×h kutuyu dolduracak şekilde kırpıp köşelerini yuvarlar."""
+    out = QPixmap(w, h)
+    out.fill(Qt.GlobalColor.transparent)
+    if pm is None or pm.isNull():
+        return out
+    sc = pm.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
+    p.setClipPath(path)
+    p.drawPixmap(int((w - sc.width()) / 2), int((h - sc.height()) / 2), sc)
+    p.end()
+    return out
+
+
+def _placeholder(name, w, h):
+    """Küçük resim yokken: yuvarlak köşeli kutuda tür simgesi."""
+    out = QPixmap(w, h)
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
+    bg = _theme.pal()["bg"]
+    dark = _theme.current_name() == "dark"
+    p.setBrush(QColor(_theme._shade(bg, 0.17) if dark else _theme._shade(bg, -0.1)))
+    p.drawRoundedRect(QRectF(0, 0, w, h), R, R)
+    ic = icons.icon(name, _theme.color("text3"), 20).pixmap(20, 20)
+    p.drawPixmap(int((w - 20) / 2), int((h - 20) / 2), ic)
+    p.end()
+    return out
+
+
+class InfoDot(QToolButton):
+    """(i) düğmesi: üstüne gelince (ya da tıklayınca) açıklama hemen görünür."""
+
+    def __init__(self, text="", parent=None, size=22, icon_size=16):
+        super().__init__(parent)
+        self.setObjectName("Info")
+        self.setFixedSize(size, size)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setCursor(Qt.CursorShape.WhatsThisCursor)
+        theme.icon(self, "info", "text2", icon_size)
+        self.set_text(text)
+
+    def set_text(self, text):
+        self._text = text or ""
+        # <p>: Qt zengin metin sayıp satırları kaydırır (uzun açıklama tek satırda ekranı geçmesin)
+        self._html = "<p>" + html.escape(self._text).replace("\n", "<br>") + "</p>"
+        self.setToolTip(self._html if self._text else "")
+
+    def _show(self):
+        if self._text:
+            QToolTip.showText(self.mapToGlobal(QPoint(0, self.height() + 4)), self._html, self)
+
+    def enterEvent(self, e):
+        self._show()
+        super().enterEvent(e)
+
+    def mousePressEvent(self, e):
+        self._show()
+
+
+class _Switch(QWidget):
+    """Açma/kapama anahtarı + yazı (yazıya tıklamak da değiştirir)."""
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, text, checked=False, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self.sw = ToggleSwitch(checked)
+        self.sw.toggled.connect(self.toggled)
+        self.lbl = QLabel(text)
+        lay.addWidget(self.sw)
+        lay.addWidget(self.lbl)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def isChecked(self):
+        return self.sw.isChecked()
+
+    def setChecked(self, on, emit=True):
+        self.sw.setChecked(on, emit)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            self.sw.setChecked(not self.sw.isChecked())
+
+
+def _row_button(name, tip, slot):
+    b = QToolButton()
+    b.setFixedSize(30, 30)
+    b.setCursor(Qt.CursorShape.PointingHandCursor)
+    b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+    b.setToolTip(tip)
+    theme.icon(b, name, "text2", 18)
+    b.clicked.connect(slot)
+    return b
+
+
+def _pct(frac):
+    p = int((frac or 0) * 100)
+    return f"%{p}" if prefs.get("language", "tr") == "tr" else f"{p}%"
+
+
+class _QueueRow(QFrame):
+    """Sıradaki bir link: küçük resim, ad, durum satırı, ince ilerleme çubuğu, işlemler."""
+    TW, TH = 72, 40
+
+    def __init__(self, dlg, job):
+        super().__init__()
+        self.dlg = dlg
+        self.job = job
+        self._shown = None              # şu an gösterilen küçük resmin kaynağı (adres / dosya / simge adı)
+        self.setObjectName("Card")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 8, 8, 8)
+        lay.setSpacing(12)
+        self.thumb = QLabel()
+        self.thumb.setFixedSize(self.TW, self.TH)
+        lay.addWidget(self.thumb)
+        mid = QVBoxLayout()
+        mid.setContentsMargins(0, 0, 0, 0)
+        mid.setSpacing(3)
+        self.title = ElidedLabel("")
+        self.title.setObjectName("RowTitle")
+        mid.addWidget(self.title)
+        srow = QHBoxLayout()
+        srow.setContentsMargins(0, 0, 0, 0)
+        srow.setSpacing(4)
+        self.sub = ElidedLabel("")
+        self.sub.setObjectName("Muted")
+        srow.addWidget(self.sub, 1)
+        self.info = InfoDot(size=18, icon_size=14)
+        self.info.hide()
+        srow.addWidget(self.info)
+        mid.addLayout(srow)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setRange(0, 1000)
+        sp = self.bar.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)  # çubuk gizlenince satır zıplamasın
+        self.bar.setSizePolicy(sp)
+        mid.addWidget(self.bar)
+        lay.addLayout(mid, 1)
+        self.b_open = _row_button("play", t("yt_q_open"), lambda: dlg._queue_open(self.job))
+        self.b_folder = _row_button("folder_open", t("yt_q_reveal"), lambda: dlg._queue_reveal(self.job))
+        self.b_retry = _row_button("replay", t("yt_q_retry"), lambda: dlg._queue_retry(self.job))
+        self.b_close = _row_button("close", t("yt_q_cancel"), lambda: dlg._queue_close(self.job))
+        for b in (self.b_open, self.b_folder, self.b_retry, self.b_close):
+            lay.addWidget(b)
+        self.setFixedHeight(self.TH + 18)
+        self.refresh()
+
+    def mouseDoubleClickEvent(self, e):
+        self.dlg._queue_open(self.job)
+
+    def refresh(self):
+        j = self.job
+        active = j.state in ("wait", "run", "merge", "retry")
+        name = j.title or (os.path.basename(j.path) if j.path else "") or j.url
+        self.title.setText(name)
+        self.title.setToolTip(j.url)
+        st, err = j.state, ""
+        if st == "wait":
+            sub = t("yt_state_wait")
+        elif st == "run":
+            if j.photo:
+                sub = t("yt_photo_downloading", n=len(j.paths))
+            else:
+                parts = [_pct(j.frac)]
+                if j.total:
+                    parts.append(f"{_mb(j.got or 0)} / {_mb(j.total)}")
+                if j.speed:
+                    parts.append(f"{_mb(j.speed)}/s")
+                sub = "  ·  ".join(parts)
+        elif st == "merge":
+            sub = t("yt_state_merge")
+        elif st == "retry":
+            sub = t("yt_retry_protected")
+        elif st == "done":
+            sub = t("yt_state_done")
+            if j.photo and len(j.paths) > 1:
+                sub += "  ·  " + t("pf_n_photos", n=len(j.paths))
+            elif j.path and os.path.exists(j.path):
+                sub += "  ·  " + _mb(os.path.getsize(j.path))
+        elif st == "fail":
+            hint = ytdl.error_hint(j.out)
+            sub = t(hint) if hint else t("yt_q_failed")
+            err = (ytdl.gallery_error(j.out) if j.photo else ytdl.last_error(j.out)) or ""
+            if hint:
+                err = t(hint) + ("\n\n" + err if err else "")
+        else:
+            sub = t("yt_state_cancel")
+        self.sub.setText(sub)
+        self.info.set_text(err)
+        self.info.setVisible(bool(err))
+        self.bar.setVisible(st in ("run", "merge", "retry") and not j.photo)
+        if st == "merge" or (st in ("run", "retry") and not j.frac):
+            self.bar.setRange(0, 0)
+        else:
+            self.bar.setRange(0, 1000)
+            self.bar.setValue(int((j.frac or 0) * 1000))
+        ok = st == "done" and bool(j.path) and os.path.exists(j.path)
+        self.b_open.setVisible(ok)
+        self.b_folder.setVisible(ok)
+        self.b_retry.setVisible(st in ("fail", "cancel"))
+        self.b_close.setToolTip(t("yt_q_cancel") if active else t("yt_q_remove"))
+        self.update_thumb()
+
+    def update_thumb(self):
+        """Sıra: internetteki küçük resim (yt-dlp verdiyse) → inen fotoğrafın kendisi → tür simgesi."""
+        j = self.job
+        if j.thumb:
+            if self._shown == j.thumb:
+                return
+            import hashlib
+            key = hashlib.md5(("dl|" + j.thumb).encode("utf-8")).hexdigest()
+            pm = self.dlg._thumb_loader().get(key, j.thumb)
+            if pm is not None and not pm.isNull():
+                self._shown = j.thumb
+                self.thumb.setPixmap(_rounded(pm, self.TW, self.TH))
+                return
+        if j.photo and j.state == "done" and j.path:
+            if self._shown == j.path:
+                return
+            img = QImage(j.path)
+            if not img.isNull():
+                self._shown = j.path
+                pm = QPixmap.fromImage(img.scaledToWidth(160, Qt.TransformationMode.SmoothTransformation))
+                self.thumb.setPixmap(_rounded(pm, self.TW, self.TH))
+                return
+        audio = (j.path or "").lower().endswith((".m4a", ".mp3", ".opus", ".ogg", ".aac"))
+        name = "image" if j.photo else ("music" if audio else "movie")
+        if self._shown in (None, "image", "music", "movie") and self._shown != name:
+            self._shown = name
+            self.thumb.setPixmap(_placeholder(name, self.TW, self.TH))
+
+
 class DownloadDialog(ThemedDialog):
     _install_progress = pyqtSignal(int, int)
     _install_done = pyqtSignal(str)          # "" = başarılı, yoksa hata metni
 
-    COL_CHK, COL_NUM, COL_TITLE, COL_DUR, COL_SIZE, COL_STATE = range(6)
+    COL_CHK, COL_NUM, COL_TITLE, COL_DUR, COL_SIZE = range(5)
 
     def __init__(self, win, url=""):
         super().__init__(win, t("yt_title"))
+        self.setObjectName("DownloadDialog")
         self.win = win
         self.info_proc = None
         self.info_buf = ""
+        self.info_all = ""
         self.entries = []               # liste videoları: {index, id, duration, size, url, title, ...}
         self.single = None              # tek video bilgisi
         self.playlist_title = ""
         self.list_mode = False
-        self.jobs = []
-        self.downloading = False
+        self.queue = []                 # indirme sırası (_Job)
+        self.rows = {}                  # _Job -> _QueueRow
         self._installing = False
         self._cancel_install = False
         self._after_tool = None
         self._update_checked = False
         self._sizes_pending = False
-        self.setMinimumWidth(600)
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 16, 20, 16)
-        lay.setSpacing(10)
+        self._thumbs = None
+        self.setMinimumSize(640, 540)
+        theme.bind(self, lambda d: d.setStyleSheet(_style()))
 
-        lay.addWidget(QLabel(t("yt_link")))
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 20, 20, 16)
+        lay.setSpacing(12)
+
+        # ---- link çubuğu: yapıştır, Enter
+        top = QHBoxLayout()
+        top.setSpacing(8)
         self.ed_url = QLineEdit(url)
-        self.ed_url.setPlaceholderText("https://…")
+        self.ed_url.setObjectName("LinkBar")
+        self.ed_url.setPlaceholderText(t("yt_link_ph"))
+        self.ed_url.setClearButtonEnabled(True)
         self.ed_url.textChanged.connect(self._url_changed)
-        lay.addWidget(self.ed_url)
-        irow = QHBoxLayout()
-        self.lbl_info = QLabel("")
-        self.lbl_info.setWordWrap(True)
+        self.ed_url.returnPressed.connect(self._enter)
+        top.addWidget(self.ed_url, 1)
+        self.btn_dl = QPushButton(t("yt_download_only"))
+        self.btn_dl.setObjectName("Big")
+        self.btn_dl.setToolTip(t("yt_download_only_tip"))
+        self.btn_dl.clicked.connect(self._download_only)
+        top.addWidget(self.btn_dl)
+        lay.addLayout(top)
+
+        # ---- link bilgisi + diğer işlemler (yalnızca kutuda link varken)
+        self.info_row = QWidget()
+        irow = QHBoxLayout(self.info_row)
+        irow.setContentsMargins(4, 0, 0, 0)
+        irow.setSpacing(8)
+        self.lbl_info = ElidedLabel("")
+        self.lbl_info.setObjectName("Muted")
         irow.addWidget(self.lbl_info, 1)
-        self.chk_list = QCheckBox(t("yt_playlist"))
+        self.chk_list = _Switch(t("yt_playlist"))
         self.chk_list.toggled.connect(lambda _on: self._fetch_info())
         irow.addWidget(self.chk_list)
-        lay.addLayout(irow)
+        self.btn_watch = QPushButton(t("yt_watch"))
+        self.btn_watch.setObjectName("Ghost")
+        self.btn_watch.setToolTip(t("yt_watch_tip"))
+        self.btn_watch.clicked.connect(self._watch)
+        irow.addWidget(self.btn_watch)
+        self.btn_go = QPushButton(t("yt_download"))
+        self.btn_go.setObjectName("Ghost")
+        self.btn_go.clicked.connect(lambda: self._start(True))
+        irow.addWidget(self.btn_go)
+        lay.addWidget(self.info_row)
 
-        row = QHBoxLayout()
-        row.addWidget(QLabel(t("yt_quality")))
-        self.cmb_q = QComboBox()
-        for q in ytdl.QUALITIES:
-            self.cmb_q.addItem(t("yt_q_" + q), q)
-        qpref = prefs.get("yt_quality", "best")
-        self.cmb_q.setCurrentIndex(max(0, self.cmb_q.findData(qpref)))
-        row.addWidget(self.cmb_q)
-        row.addSpacing(12)
-        row.addWidget(QLabel(t("yt_content")))
+        # ---- ayarlar: içerik, kalite, altyazı · oturum (i)
+        srow = QHBoxLayout()
+        srow.setSpacing(8)
         self.cmb_content = QComboBox()
         for c in CONTENTS:
             self.cmb_content.addItem(t("yt_content_" + c), c)
+        qpref = prefs.get("yt_quality", "best")
         cpref = "audio" if qpref == "audio" else prefs.get("yt_content", "both")
         self.cmb_content.setCurrentIndex(max(0, self.cmb_content.findData(cpref)))
-        row.addWidget(self.cmb_content)
-        row.addSpacing(12)
-        self.chk_subs = QCheckBox(t("yt_subs"))
-        self.chk_subs.setChecked(bool(prefs.get("yt_subs", True)))
-        row.addWidget(self.chk_subs)
-        row.addStretch(1)
-        lay.addLayout(row)
-        self.cmb_q.currentIndexChanged.connect(self._format_changed)
-        self.cmb_content.currentIndexChanged.connect(self._format_changed)
-
-        # ---- oynatma listesi
-        self.tb = QTableWidget(0, 6)
-        self.tb.setHorizontalHeaderLabels(["", "#", t("yt_col_title"), t("yt_col_duration"), t("yt_col_size"),
-                                           t("yt_col_state")])
-        self.tb.verticalHeader().hide()
-        self.tb.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.tb.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
-        self.tb.setWordWrap(False)
-        h = self.tb.horizontalHeader()
-        for c in range(6):
-            h.setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch if c == self.COL_TITLE
-                                   else QHeaderView.ResizeMode.ResizeToContents)
-        self.tb.itemChanged.connect(self._item_changed)
-        self.tb.cellClicked.connect(self._cell_clicked)
-        self.tb.setMinimumHeight(220)
-        lay.addWidget(self.tb, 1)
-        lrow = QHBoxLayout()
-        self.btn_all = QPushButton(t("yt_select_all"))
-        self.btn_all.setObjectName("Pill")
-        self.btn_all.clicked.connect(lambda: self._check_all(True))
-        self.btn_none = QPushButton(t("yt_select_none"))
-        self.btn_none.setObjectName("Pill")
-        self.btn_none.clicked.connect(lambda: self._check_all(False))
-        lrow.addWidget(self.btn_all)
-        lrow.addWidget(self.btn_none)
-        self.lbl_sum = QLabel("")
-        self.lbl_sum.setObjectName("Secondary")
-        lrow.addWidget(self.lbl_sum, 1)
-        self.lbl_mode = QLabel(t("yt_mode"))
-        lrow.addWidget(self.lbl_mode)
-        self.cmb_mode = QComboBox()
-        self.cmb_mode.addItem(t("yt_mode_seq"), 1)
-        self.cmb_mode.addItem(t("yt_mode_par", n=PARALLEL), PARALLEL)
-        self.cmb_mode.setCurrentIndex(1 if int(prefs.get("yt_parallel", 1) or 1) > 1 else 0)
-        lrow.addWidget(self.cmb_mode)
-        lay.addLayout(lrow)
-        self._list_widgets = (self.tb, self.btn_all, self.btn_none, self.lbl_sum, self.lbl_mode, self.cmb_mode)
-
-        crow = QHBoxLayout()
-        crow.addWidget(QLabel(t("yt_login")))
+        self.cmb_content.setToolTip(t("yt_content"))
+        srow.addWidget(self.cmb_content)
+        self.cmb_q = QComboBox()
+        for q in ytdl.QUALITIES:
+            self.cmb_q.addItem(t("yt_q_" + q), q)
+        self.cmb_q.setCurrentIndex(max(0, self.cmb_q.findData(qpref)))
+        self.cmb_q.setToolTip(t("yt_quality"))
+        srow.addWidget(self.cmb_q)
+        srow.addSpacing(6)
+        self.chk_subs = _Switch(t("yt_subs_short"), bool(prefs.get("yt_subs", True)))
+        self.chk_subs.setToolTip(t("yt_subs"))
+        srow.addWidget(self.chk_subs)
+        srow.addStretch(1)
         self.cmb_c = QComboBox()
-        self.cmb_c.addItem(t("yt_login_none"), "")
+        self.cmb_c.addItem(t("yt_login_none_short"), "")
         for b in ytdl.BROWSERS:
-            self.cmb_c.addItem(b.capitalize(), b)
+            self.cmb_c.addItem(t("yt_login_browser", b=b.capitalize()), b)
         self.cmb_c.addItem(t("yt_login_file"), "file")
         cur = prefs.get("yt_cookies", "") or ""
         if cur.lower().endswith(".txt"):
@@ -265,69 +606,155 @@ class DownloadDialog(ThemedDialog):
         self.cmb_c.setCurrentIndex(max(0, self.cmb_c.findData(cur)))
         self._cookie_idx = self.cmb_c.currentIndex()
         self.cmb_c.currentIndexChanged.connect(self._cookie_changed)
-        crow.addWidget(self.cmb_c)
-        crow.addStretch(1)
-        lay.addLayout(crow)
-        self.lbl_login = QLabel(t("yt_login_desc"))
-        self.lbl_login.setObjectName("Secondary")
-        self.lbl_login.setWordWrap(True)
-        self.lbl_login.setStyleSheet("font-size: 12px;")
-        lay.addWidget(self.lbl_login)
+        self.cmb_c.setToolTip(t("yt_login"))
+        srow.addWidget(self.cmb_c)
+        srow.addWidget(InfoDot(t("yt_login_desc")))
+        lay.addLayout(srow)
+        self.cmb_q.currentIndexChanged.connect(self._format_changed)
+        self.cmb_content.currentIndexChanged.connect(self._format_changed)
 
+        # ---- klasör
         frow = QHBoxLayout()
-        frow.addWidget(QLabel(t("yt_folder")))
+        frow.setSpacing(8)
+        self.ficon = QLabel()
+        self.ficon.setFixedSize(22, 22)
+        theme.bind(self.ficon, lambda w: w.setPixmap(icons.icon("folder", _theme.color("text2"), 18).pixmap(18, 18)))
+        frow.addWidget(self.ficon)
         self.lbl_folder = ElidedLabel(ytdl.default_folder())
-        self.lbl_folder.setObjectName("Secondary")
+        self.lbl_folder.setObjectName("Muted")
+        self.lbl_folder.setToolTip(t("yt_folder"))
         frow.addWidget(self.lbl_folder, 1)
         self.btn_folder = QPushButton(t("change"))
-        self.btn_folder.setObjectName("Pill")
+        self.btn_folder.setObjectName("Ghost")
         self.btn_folder.clicked.connect(self._pick_folder)
         frow.addWidget(self.btn_folder)
+        self.btn_open_folder = QPushButton(t("pf_open_folder"))
+        self.btn_open_folder.setObjectName("Ghost")
+        self.btn_open_folder.clicked.connect(self._open_folder)
+        frow.addWidget(self.btn_open_folder)
         lay.addLayout(frow)
 
+        # ---- oynatma listesi (seç, sonra sıraya ekle)
+        self.tb = QTableWidget(0, 5)
+        self.tb.setHorizontalHeaderLabels(["", "#", t("yt_col_title"), t("yt_col_duration"), t("yt_col_size")])
+        self.tb.verticalHeader().hide()
+        self.tb.setShowGrid(False)
+        self.tb.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.tb.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.tb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.tb.setWordWrap(False)
+        h = self.tb.horizontalHeader()
+        for c in range(5):
+            h.setSectionResizeMode(c, QHeaderView.ResizeMode.Stretch if c == self.COL_TITLE
+                                   else QHeaderView.ResizeMode.ResizeToContents)
+        self.tb.itemChanged.connect(self._item_changed)
+        self.tb.cellClicked.connect(self._cell_clicked)
+        self.tb.setMinimumHeight(200)
+        lay.addWidget(self.tb, 2)
+        self.list_bar = QWidget()
+        lrow = QHBoxLayout(self.list_bar)
+        lrow.setContentsMargins(0, 0, 0, 0)
+        lrow.setSpacing(8)
+        self.btn_all = QPushButton(t("yt_select_all"))
+        self.btn_all.setObjectName("Ghost")
+        self.btn_all.clicked.connect(lambda: self._check_all(True))
+        self.btn_none = QPushButton(t("yt_select_none"))
+        self.btn_none.setObjectName("Ghost")
+        self.btn_none.clicked.connect(lambda: self._check_all(False))
+        lrow.addWidget(self.btn_all)
+        lrow.addWidget(self.btn_none)
+        self.lbl_sum = QLabel("")
+        self.lbl_sum.setObjectName("Muted")
+        lrow.addWidget(self.lbl_sum, 1)
+        lay.addWidget(self.list_bar)
+        self._list_widgets = (self.tb, self.list_bar)
+
+        # ---- indirme sırası
+        qhead = QHBoxLayout()
+        qhead.setSpacing(8)
+        lbl = QLabel(t("yt_queue"))
+        lbl.setObjectName("Head")
+        qhead.addWidget(lbl)
+        self.lbl_qcount = QLabel("")
+        self.lbl_qcount.setObjectName("Muted")
+        qhead.addWidget(self.lbl_qcount)
+        qhead.addStretch(1)
+        self.btn_stop_all = QPushButton(t("yt_q_stop_all"))
+        self.btn_stop_all.setObjectName("Ghost")
+        self.btn_stop_all.clicked.connect(self._queue_stop_all)
+        qhead.addWidget(self.btn_stop_all)
+        self.btn_clear = QPushButton(t("yt_q_clear"))
+        self.btn_clear.setObjectName("Ghost")
+        self.btn_clear.clicked.connect(self._queue_clear)
+        qhead.addWidget(self.btn_clear)
+        self.cmb_par = QComboBox()
+        for n in PARALLELS:
+            self.cmb_par.addItem(t("yt_q_parallel", n=n), n)
+        par = int(prefs.get("yt_parallel", 2) or 2)
+        self.cmb_par.setCurrentIndex(max(0, self.cmb_par.findData(min(max(par, 1), PARALLELS[-1]))))
+        self.cmb_par.setToolTip(t("yt_q_parallel_tip"))
+        self.cmb_par.currentIndexChanged.connect(lambda _i: (prefs.set("yt_parallel", self.cmb_par.currentData()),
+                                                             self._queue_pump()))
+        qhead.addWidget(self.cmb_par)
+        lay.addLayout(qhead)
+
+        self.qscroll = QScrollArea()
+        self.qscroll.setWidgetResizable(True)
+        self.qscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.qscroll.setMinimumHeight(170)
+        self.qscroll.setFrameShape(QFrame.Shape.NoFrame)
+        box = QWidget()
+        box.setObjectName("QueueBox")
+        self.qlay = QVBoxLayout(box)
+        self.qlay.setContentsMargins(0, 0, 0, 0)
+        self.qlay.setSpacing(6)
+        self.lbl_empty = QLabel(t("yt_q_empty"))
+        self.lbl_empty.setObjectName("Empty")
+        self.lbl_empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_empty.setWordWrap(True)
+        self.lbl_empty.setMinimumHeight(140)
+        self.qlay.addWidget(self.lbl_empty)
+        self.qlay.addStretch(1)
+        self.qscroll.setWidget(box)
+        lay.addWidget(self.qscroll, 3)
+
+        # ---- alt satır: durum, (i) not, Kapat
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
-        self.bar.setFixedHeight(6)
         self.bar.hide()
         lay.addWidget(self.bar)
-        self.lbl_status = QLabel("")
-        self.lbl_status.setObjectName("Secondary")
-        self.lbl_status.setWordWrap(True)
-        lay.addWidget(self.lbl_status)
-        note = QLabel(t("yt_note"))
-        note.setObjectName("Secondary")
-        note.setWordWrap(True)
-        note.setStyleSheet("font-size: 12px;")
-        lay.addWidget(note)
-
-        btns = QHBoxLayout()
-        btns.addStretch(1)
-        self.btn_cancel = QPushButton(t("cancel"))
-        self.btn_cancel.clicked.connect(self._cancel)
-        self.btn_go = QPushButton(t("yt_download"))
-        self.btn_go.setObjectName("Primary")
-        self.btn_go.clicked.connect(self._start)
-        # İndirmeden izle: video internetten oynatılır (tek video; liste ve fotoğraf gönderisi değil)
-        self.btn_watch = QPushButton(t("yt_watch"))
-        self.btn_watch.setToolTip(t("yt_watch_tip"))
-        self.btn_watch.clicked.connect(self._watch)
-        btns.addWidget(self.btn_cancel)
-        btns.addWidget(self.btn_watch)
-        btns.addWidget(self.btn_go)
-        lay.addLayout(btns)
+        brow = QHBoxLayout()
+        brow.setSpacing(8)
+        self.lbl_status = ElidedLabel("")
+        self.lbl_status.setObjectName("Muted")
+        self.lbl_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        brow.addWidget(self.lbl_status, 1)
+        brow.addWidget(InfoDot(t("yt_note")))
+        self.btn_close = QPushButton(t("close"))
+        self.btn_close.clicked.connect(self.close)
+        brow.addWidget(self.btn_close)
+        lay.addLayout(brow)
+        for b in self.findChildren(QPushButton):
+            b.setAutoDefault(False)      # Enter'ı link çubuğu karşılar (sıraya ekle), düğme değil
+            b.setDefault(False)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self._install_progress.connect(self._on_install_progress)
         self._install_done.connect(self._on_install_done)
         self._info_timer = QTimer(self)
         self._info_timer.setSingleShot(True)
-        self._info_timer.setInterval(600)
+        self._info_timer.setInterval(500)
         self._info_timer.timeout.connect(self._fetch_info)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self._shutdown)
         self._show_list(False)
-        self._sync_controls()
-        self.chk_list.setChecked(ytdl.playlist_only(url))
+        self.chk_list.setChecked(ytdl.playlist_only(url), emit=False)
         if not ytdl.installed():
             self._status(t("yt_first_time"))
+        self._queue_ui()
         self._url_changed()
+        self.resize(720, 660)
 
     # ------------------------------------------------------------------ yardımcılar
     def _url(self):
@@ -338,32 +765,45 @@ class DownloadDialog(ThemedDialog):
 
     def _status(self, text):
         self.lbl_status.setText(text)
+        self.lbl_status.setToolTip(text)
 
     def _show_list(self, on):
         self.list_mode = on
         for w in self._list_widgets:
             w.setVisible(on)
-        self.resize(max(self.width(), 780 if on else 600), 720 if on else self.sizeHint().height())
+        if on and self.height() < 780:
+            self.resize(self.width(), 780)
+
+    def _thumb_loader(self):
+        if self._thumbs is None:
+            from .profile_dialog import ThumbLoader
+            self._thumbs = ThumbLoader(self)
+            self._thumbs.changed.connect(lambda: [r.update_thumb() for r in self.rows.values()])
+        return self._thumbs
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.ed_url.setFocus()
 
     def _sync_controls(self):
-        busy = self.downloading or self._installing
+        busy = self._installing
         url = self._url()
-        for w in (self.ed_url, self.cmb_q, self.cmb_content, self.chk_subs, self.chk_list, self.cmb_c,
-                  self.btn_folder, self.btn_all, self.btn_none, self.cmb_mode):
-            w.setEnabled(not busy)
-        self.cmb_q.setEnabled(not busy and self._content() != "audio")
-        self.chk_subs.setEnabled(not busy and self._content() != "audio")
+        from . import social
+        profile = bool(url) and social.profile_info(url) is not None
+        other = profile or (bool(url) and ytdl.photo_first(url))
+        audio = self._content() == "audio"
+        self.cmb_q.setVisible(not audio)
+        self.chk_subs.setVisible(not audio)
         self.chk_list.setVisible(ytdl.is_playlist(url))
+        self.info_row.setVisible(bool(url))
         ok = url is not None and not busy
         if self.list_mode:
             ok = ok and (not self.entries or bool(self._selected()))
+        self.btn_dl.setEnabled(ok and not profile)
         self.btn_go.setEnabled(ok)
-        from . import social
-        other = bool(url) and (social.profile_info(url) is not None or ytdl.photo_first(url))
         self.btn_go.setText(t("pf_open") if other else t("yt_download"))
-        if hasattr(self, "btn_watch"):
-            self.btn_watch.setEnabled(url is not None and not busy and not self.list_mode and not other
-                                      and not ytdl.playlist_only(url))
+        self.btn_watch.setVisible(bool(url) and not self.list_mode and not other and not ytdl.playlist_only(url))
+        self.btn_watch.setEnabled(not busy)
         self.bar.setVisible(busy)
 
     def _pick_folder(self):
@@ -371,6 +811,14 @@ class DownloadDialog(ThemedDialog):
         if d:
             prefs.set("yt_folder", d)
             self.lbl_folder.setText(d)
+
+    def _open_folder(self):
+        f = self.lbl_folder.text()
+        try:
+            os.makedirs(f, exist_ok=True)
+            os.startfile(f)
+        except OSError:
+            pass
 
     def _cookie_changed(self, i):
         if self.cmb_c.itemData(i) == "file":
@@ -394,14 +842,12 @@ class DownloadDialog(ThemedDialog):
         prefs.set("yt_content", self._content())
         prefs.set("yt_subs", self.chk_subs.isChecked())
         prefs.set("yt_cookies", self.cmb_c.currentData() or "")
-        prefs.set("yt_parallel", self.cmb_mode.currentData())
+        prefs.set("yt_parallel", self.cmb_par.currentData())
 
     # ------------------------------------------------------------------ bilgi (indirmeden)
     def _url_changed(self):
-        self.chk_list.blockSignals(True)
         if not ytdl.is_playlist(self._url()):
-            self.chk_list.setChecked(False)
-        self.chk_list.blockSignals(False)
+            self.chk_list.setChecked(False, emit=False)
         self._sync_controls()
         self._info_timer.start()
 
@@ -459,9 +905,8 @@ class DownloadDialog(ThemedDialog):
 
     def _fetch_info(self):
         url = self._url()
-        if self.downloading:
-            return
         if not url:
+            self._stop_info()           # sıraya eklenip boşalan kutunun eski bilgisi gelmesin
             self.lbl_info.setText("")
             self._show_list(False)
             return
@@ -515,7 +960,7 @@ class DownloadDialog(ThemedDialog):
 
     def _show_single(self):
         e = self.single
-        parts = [f"<b>{e['title']}</b>"]
+        parts = [e['title']]
         if e.get("duration"):
             parts.append(_dur(e["duration"]))
         if e.get("size"):
@@ -541,7 +986,6 @@ class DownloadDialog(ThemedDialog):
         self.tb.setItem(r, self.COL_TITLE, ti)
         self.tb.setItem(r, self.COL_DUR, QTableWidgetItem(_dur(e.get("duration"))))
         self.tb.setItem(r, self.COL_SIZE, QTableWidgetItem("…"))
-        self.tb.setItem(r, self.COL_STATE, QTableWidgetItem(""))
         self.tb.blockSignals(False)
         self._update_summary()
 
@@ -602,7 +1046,7 @@ class DownloadDialog(ThemedDialog):
             self._update_summary()
 
     def _cell_clicked(self, r, c):
-        if c != self.COL_CHK and not self.downloading:   # satırın herhangi bir yerine tıklamak da işaretler
+        if c != self.COL_CHK:   # satırın herhangi bir yerine tıklamak da işaretler
             it = self.tb.item(r, self.COL_CHK)
             it.setCheckState(Qt.CheckState.Unchecked if it.checkState() == Qt.CheckState.Checked
                              else Qt.CheckState.Checked)
@@ -616,7 +1060,7 @@ class DownloadDialog(ThemedDialog):
             txt += "  ·  " + t("yt_sizes_pending", n=unknown)
         self.lbl_sum.setText(txt)
         name = self.playlist_title or t("yt_playlist_name")
-        self.lbl_info.setText(f"<b>{name}</b>  ·  " + t("yt_n_videos", n=len(self.entries)))
+        self.lbl_info.setText(f"{name}  ·  " + t("yt_n_videos", n=len(self.entries)))
         self._sync_controls()
 
     # ------------------------------------------------------------------ araç kurulumu
@@ -651,11 +1095,16 @@ class DownloadDialog(ThemedDialog):
     def _on_install_done(self, err):
         self._installing = False
         self._sync_controls()
-        if err == "cancel":
-            self._status("")
-            return
         if err:
-            self._status(t("yt_install_failed") + "\n" + err)
+            # araç inmedi: sırada bekleyenler "hata" olsun (sonsuza dek "Sırada" kalmasın; Tekrar dene ile yeniden)
+            for j in self.queue:
+                if j.state == "wait":
+                    j.state = "fail"
+                    j.out = "" if err == "cancel" else t("yt_install_failed") + "\n" + err
+                    self.rows[j].refresh()
+            self._after_tool = None
+            self._status("" if err == "cancel" else t("yt_install_failed") + "  " + err)
+            self._queue_ui()
             return
         self._status("")
         self._update_checked = True
@@ -664,38 +1113,51 @@ class DownloadDialog(ThemedDialog):
             then()
 
     # ------------------------------------------------------------------ indirme
-    def _start(self):
-        if not self._url():
+    def _enter(self):
+        """Link çubuğunda Enter: link(ler) hemen sıraya girer; profil linki ızgarada açılır."""
+        url = self._url()
+        if not url or self._installing:
+            return
+        from . import social
+        if social.profile_info(url):
+            self._start(True)
+        else:
+            self._download_only()
+
+    def _download_only(self):
+        """İndir (açmadan). Oynatma listesi gösteriliyorsa seçilenler, değilse kutudaki link(ler) sıraya girer."""
+        if self.list_mode or self._want_list():
+            self._start(False)
+            return
+        self._enqueue(ytdl.find_urls(self.ed_url.text()))
+
+    def _start(self, open_after=True):
+        url = self._url()
+        if not url:
             return
         self._save_prefs()
         from . import social
-        if social.profile_info(self._url()) or ytdl.photo_first(self._url()):
-            url = self._url()                  # profil: ızgara; fotoğraf gönderisi: önizleme penceresi
-            self.accept()
+        if social.profile_info(url) or (open_after and ytdl.photo_first(url)):
+            self.accept()                      # profil: ızgara; fotoğraf gönderisi: önizleme penceresi
             self.win.open_link_dialog(url)
             return
-        if not self.list_mode and ytdl.photo_first(self._url()):
-            url = self._url()
-            self._ensure_tool(lambda: self._download_photos(url), "gallery")
-            return
-        if not ytdl.installed():
-            def after():
-                if self._want_list():
+        if self._want_list() or self.list_mode:
+            if not ytdl.installed():
+                def after():
                     self._fetch_info()           # önce listeyi göster, kullanıcı seçsin
                     self._status(t("yt_pick_then_download"))
-                else:
-                    self._fetch_info()
-                    self._download()
-            self._ensure_tool(after)
+                self._ensure_tool(after)
+                return
+            if not self.list_mode or not self.entries:
+                self._fetch_info()
+                return
+            self._enqueue_list(open_after)
             return
-        if self.list_mode and not self.entries:
-            self._fetch_info()
-            return
-        self._download()
+        self._enqueue([url], open_after)
 
     def _watch(self):
         url = self._url()
-        if not url or self.downloading:
+        if not url:
             return
         self._save_prefs()
         cookies = self.cmb_c.currentData() or ""
@@ -706,198 +1168,257 @@ class DownloadDialog(ThemedDialog):
             self.win.play_stream(url, cookies=cookies)
         self._ensure_tool(go)
 
-    def _download(self):
-        from .thumbs import FFMPEG
+    # ------------------------------------------------------------------ indirme sırası
+    def _enqueue(self, urls, open_after=False):
+        from . import social
+        urls = [u for u in urls if u]
+        if not urls:
+            return
+        self._save_prefs()
+        batch = {"open": open_after, "jobs": []}
+        added = skipped = 0
+        for url in urls:
+            if social.profile_info(url) or ytdl.playlist_only(url):
+                skipped += 1             # profil ızgarada, oynatma listesi listeden seçilerek iner
+                continue
+            if any(j.url == url and j.state in ("wait", "run", "merge", "retry") for j in self.queue):
+                skipped += 1
+                continue
+            self._queue_job(url, photo=ytdl.photo_first(url), batch=batch)
+            added += 1
+        self.ed_url.clear()
+        self.ed_url.setFocus()
+        if added:
+            self._queue_tools()
+        else:
+            self._status(t("yt_queue_skipped"))
+        self._queue_ui()
+
+    def _enqueue_list(self, open_after):
+        """Oynatma listesinde seçilen videolar: liste adlı klasöre, "003 - Ad [id]" adıyla."""
+        folder = os.path.join(self.lbl_folder.text(),
+                              ytdl.safe_name(self.playlist_title or t("yt_playlist_name")))
+        batch = {"open": open_after, "jobs": []}
         url = self._url()
-        folder = self.lbl_folder.text()
+        for r in self._selected():
+            e = self.entries[r]
+            vurl = e["url"] or (f"https://www.youtube.com/watch?v={e['id']}" if e["id"] else url)
+            idx = e["index"] or r + 1
+            self._queue_job(vurl, batch=batch, folder=folder, name=f"{idx:03d} - %(title).120B [%(id)s]",
+                            title=e["title"], index=idx)
+        self._stop_info()
+        self.entries = []
+        self.tb.setRowCount(0)
+        self.ed_url.clear()
+        self.ed_url.setFocus()
+        self._show_list(False)
+        self._queue_tools()
+        self._queue_ui()
+
+    def _queue_job(self, url, photo=False, batch=None, folder=None, name=None, title="", index=0, replace=None):
+        """Sıraya bir iş ekler (ya da replace işinin yerine koyar). Ayarlar eklendiği andaki."""
+        from .thumbs import FFMPEG
+        folder = folder or self.lbl_folder.text()
         quality, content = self.cmb_q.currentData(), self._content()
         subs, cookies = self.chk_subs.isChecked(), self.cmb_c.currentData() or ""
-        if self.list_mode:
-            folder = os.path.join(folder, ytdl.safe_name(self.playlist_title or t("yt_playlist_name")))
-        try:
-            os.makedirs(folder, exist_ok=True)
-        except OSError as e:
-            self._status(str(e))
-            return
-        self._stop_info()
-        self.jobs = []
-        if self.list_mode:
-            for r in self._selected():
-                e = self.entries[r]
-                vurl = e["url"] or (f"https://www.youtube.com/watch?v={e['id']}" if e["id"] else url)
-                name = f"{e['index'] or r + 1:03d} - %(title).120B [%(id)s]"
-
-                def make(imp, vurl=vurl, name=name):
-                    return ytdl.download_command(vurl, folder, quality, FFMPEG, subs=subs, cookies=cookies,
-                                                 impersonate=imp, content=content, name=name)
-                self.jobs.append(_Job(self, make, row=r, index=e["index"] or r + 1))
-            self.parallel = max(1, int(self.cmb_mode.currentData() or 1))
+        if photo:
+            def make(_imp):
+                return ytdl.gallery_command(url, folder, cookies)
         else:
             def make(imp):
                 return ytdl.download_command(url, folder, quality, FFMPEG, subs=subs, cookies=cookies,
-                                             impersonate=imp, content=content)
-            self.jobs.append(_Job(self, make))
-            self.parallel = 1
-        if not self.jobs:
-            return
-        for j in self.jobs:
-            j.changed.connect(self._job_changed)
-            j.done.connect(self._job_done)
-            self._set_row_state(j)
-        self.downloading = True
-        self._sync_controls()
-        self.bar.setRange(0, 0)
-        self._status(t("yt_starting"))
-        self._pump()
+                                             impersonate=imp, content=content, name=name)
+        j = _Job(self, make, photo=photo, folder=folder, index=index)
+        j.url, j.title, j.batch = url, title, batch
+        j.changed.connect(self._queue_changed)
+        j.done.connect(self._queue_done)
+        if batch is not None:
+            batch["jobs"].append(j)
+        if replace is not None:
+            i = self.queue.index(replace)
+            self.queue[i] = j
+            if batch is not None and replace in batch["jobs"]:
+                batch["jobs"].remove(replace)
+            row = self.rows.pop(replace)
+            j.title = j.title or replace.title
+            j.thumb = replace.thumb
+            row.job = j
+            self.rows[j] = row
+            row.refresh()
+        else:
+            self.queue.append(j)
+            row = _QueueRow(self, j)
+            self.rows[j] = row
+            self.qlay.insertWidget(self.qlay.count() - 1, row)
+            QTimer.singleShot(0, lambda: self.qscroll.ensureWidgetVisible(row))
+        return j
 
-    def _download_photos(self, url):
-        """Fotoğraf gönderisi: gallery-dl ile gönderideki tüm dosyalar (günde bir kez önce kendini günceller)."""
-        folder = self.lbl_folder.text()
-        cookies = self.cmb_c.currentData() or ""
-        try:
-            os.makedirs(folder, exist_ok=True)
-        except OSError as e:
-            self._status(str(e))
+    def _queue_tools(self):
+        """Gereken araçlar (yt-dlp, fotoğraf varsa gallery-dl) kurulu değilse önce iner, sonra sıra başlar."""
+        if self._installing:
+            return                      # kurulum bitince _after_tool yine buraya döner
+        waiting = [j for j in self.queue if j.state == "wait"]
+        if any(not j.photo for j in waiting) and not ytdl.installed():
+            self._ensure_tool(self._queue_tools)
             return
-        self._stop_info()
-
-        def make(_imp):
-            return ytdl.gallery_command(url, folder, cookies)
-        job = _Job(self, make, photo=True, folder=folder)
-        job.changed.connect(self._job_changed)
-        job.done.connect(self._job_done)
-        self.jobs = [job]
-        self.parallel = 1
-        self.downloading = True
-        self._sync_controls()
-        self.bar.setRange(0, 0)
-        self._status(t("yt_photo_downloading", n=0))
-        if ytdl.gallery_needs_update():
-            p = _process(self)
-            p.finished.connect(lambda *_a: self.downloading and self._pump())
+        if any(j.photo for j in waiting) and not ytdl.installed("gallery"):
+            self._ensure_tool(self._queue_tools, "gallery")
+            return
+        if any(j.photo for j in waiting) and ytdl.gallery_needs_update() and not getattr(self, "_gal_upd", None):
+            p = self._gal_upd = _process(self)   # günde bir kez önce gallery-dl kendini günceller
+            p.finished.connect(lambda *_a: self._queue_pump())
+            p.errorOccurred.connect(lambda *_a: self._queue_pump())
             cmd = ytdl.gallery_update_command()
             p.start(cmd[0], cmd[1:])
-        else:
-            self._pump()
+            return
+        self._queue_pump()
 
-    def _pump(self):
-        running = sum(1 for j in self.jobs if j.state in ("run", "merge", "retry"))
-        for j in self.jobs:
-            if running >= self.parallel:
+    def _queue_pump(self):
+        upd = getattr(self, "_gal_upd", None)
+        updating = upd is not None and upd.state() != QProcess.ProcessState.NotRunning
+        limit = max(1, int(self.cmb_par.currentData() or 1))
+        running = sum(1 for j in self.queue if j.state in ("run", "merge", "retry"))
+        for j in self.queue:
+            if running >= limit:
                 break
-            if j.state == "wait":
-                j.start()
-                running += 1
-        if running == 0 and all(j.state in ("done", "fail", "cancel") for j in self.jobs):
-            self._all_done()
+            if j.state != "wait" or (j.photo and updating):
+                continue
+            try:
+                os.makedirs(j.folder, exist_ok=True)
+            except OSError as e:
+                j.state, j.out = "fail", str(e)
+                self.rows[j].refresh()
+                continue
+            j.start()
+            running += 1
+        self._queue_ui()
 
-    def _set_row_state(self, j):
-        if j.row is None:
-            return
-        txt = {"wait": t("yt_state_wait"), "merge": t("yt_state_merge"), "retry": t("yt_state_retry"),
-               "done": t("yt_state_done"), "fail": t("yt_state_fail"), "cancel": t("yt_state_cancel")}.get(j.state)
-        if txt is None:
-            txt = f"%{int(j.frac * 100)}" if prefs.get("language", "tr") == "tr" else f"{int(j.frac * 100)}%"
-        it = self.tb.item(j.row, self.COL_STATE)
-        it.setText(txt)
-        if j.state == "fail":
-            it.setToolTip((t(ytdl.error_hint(j.out)) + "\n" if ytdl.error_hint(j.out) else "") + ytdl.last_error(j.out))
-        if j.state in ("run", "merge"):
-            self.tb.scrollToItem(it)
+    def _queue_changed(self, j):
+        row = self.rows.get(j)
+        if row is not None:
+            row.refresh()
+        self._queue_ui()
 
-    def _job_changed(self, j):
-        self._set_row_state(j)
-        n = len(self.jobs)
-        frac = sum(x.frac if x.state != "done" else 1.0 for x in self.jobs) / n
-        self.bar.setRange(0, 1000)
-        self.bar.setValue(int(frac * 1000))
-        if j.photo:
-            self.bar.setRange(0, 0)
-            self._status(t("yt_photo_downloading", n=len(j.paths)))
-        elif n == 1:
-            if j.state == "merge":
-                self.bar.setRange(0, 0)
-                self._status(t("yt_merging"))
-            elif j.state == "retry":
-                self._status(t("yt_retry_protected"))
-            elif j.state == "run":
-                txt = t("yt_downloading", p=int(j.frac * 100))
-                if j.speed:
-                    txt += f"  ·  {_mb(j.speed)}/s"
-                self._status(txt)
-        else:
-            done = sum(1 for x in self.jobs if x.state == "done")
-            speed = sum(x.speed or 0 for x in self.jobs if x.state == "run")
-            txt = t("yt_list_progress", done=done, n=n, p=int(frac * 100))
-            if speed:
-                txt += f"  ·  {_mb(speed)}/s"
-            self._status(txt)
+    def _queue_done(self, j):
+        if j not in self.rows:
+            return
+        if j.state == "fail" and not j.photo and ytdl.photo_candidate(j.out):
+            # video yok: fotoğraf gönderisi olabilir → aynı satırda gallery-dl ile tekrar
+            self._queue_job(j.url, photo=True, batch=j.batch, folder=j.folder, title=j.title, index=j.index,
+                            replace=j)
+            self._queue_tools()
+            return
+        self.rows[j].refresh()
+        b = j.batch
+        if b and b["open"] and not b.get("opened") and all(
+                x.state in ("done", "fail", "cancel") for x in b["jobs"]):
+            b["opened"] = True
+            ok = sorted((x for x in b["jobs"] if x.state == "done" and x.path and os.path.exists(x.path)),
+                        key=lambda x: x.index)
+            if ok:
+                self.win.open_paths([ok[0].path])
+                if not self._queue_active():
+                    self.accept()        # "İndir ve aç": iş bitti, pencere kapanır (sıra yine durur)
+        self._queue_pump()
 
-    def _job_done(self, _j):
-        if self.downloading:
-            self._pump()
+    def _queue_active(self):
+        return any(j.state in ("wait", "run", "merge", "retry") for j in self.queue)
 
-    def _all_done(self):
-        self.downloading = False
-        self._sync_controls()
-        ok = sorted((j for j in self.jobs if j.state == "done" and j.path), key=lambda j: j.index)
-        failed = [j for j in self.jobs if j.state == "fail"]
-        if (len(self.jobs) == 1 and failed and not failed[0].photo and not self.list_mode
-                and ytdl.photo_candidate(failed[0].out)):
-            url = self._url()                  # video yok: fotoğraf gönderisi olabilir, gallery-dl ile dene
-            self._ensure_tool(lambda: self._download_photos(url), "gallery")
+    def _queue_ui(self):
+        """Başlık sayacı, boş durum, başlık düğmeleri ve alttaki özet."""
+        n = len(self.queue)
+        self.lbl_empty.setVisible(n == 0)
+        c = {k: 0 for k in ("done", "run", "wait", "fail")}
+        for j in self.queue:
+            k = "run" if j.state in ("run", "merge", "retry") else j.state
+            if k in c:
+                c[k] += 1
+        self.lbl_qcount.setText(str(n) if n else "")
+        self.btn_stop_all.setVisible(c["run"] + c["wait"] > 0)
+        self.btn_clear.setVisible(n - c["run"] - c["wait"] > 0)
+        if not n or self._installing:
             return
-        if ok:
-            self.win.open_paths([ok[0].path])
-        if ok and not failed:
-            self._status(t("yt_done"))
-            self.accept()
+        txt = t("yt_queue_status", done=c["done"], run=c["run"], wait=c["wait"])
+        if c["fail"]:
+            txt += "  ·  " + t("yt_queue_failed", n=c["fail"])
+        speed = sum(j.speed or 0 for j in self.queue if j.state == "run" and not j.photo)
+        if speed:
+            txt += f"  ·  {_mb(speed)}/s"
+        self._status(txt)
+
+    def _queue_open(self, j):
+        if j.state == "done" and j.path and os.path.exists(j.path):
+            self.win.open_paths([j.path])
+
+    def _queue_reveal(self, j):
+        if j.path and os.path.exists(j.path):
+            subprocess.Popen(["explorer", "/select,", os.path.normpath(j.path)])
+
+    def _queue_retry(self, j):
+        if j.state not in ("fail", "cancel"):
             return
-        if len(self.jobs) == 1 and failed and failed[0].photo:
-            j = failed[0]
-            hint = ytdl.error_hint(j.out)
-            self._status(t("yt_photo_failed") + "\n" + (t(hint) + "\n" if hint else "") + ytdl.gallery_error(j.out))
+        j.state, j.frac, j.speed, j.got, j.total = "wait", 0.0, None, None, None
+        j.impersonate, j.path, j.paths, j.out = False, None, [], ""
+        if j.batch is not None:
+            j.batch["opened"] = False
+        self.rows[j].refresh()
+        self._queue_tools()
+
+    def _queue_close(self, j):
+        """Sürüyorsa / bekliyorsa iptal; bittiyse listeden kaldır."""
+        if j.state in ("wait", "run", "merge", "retry"):
+            j.cancel()
+            self.rows[j].refresh()
+            self._queue_pump()
             return
-        if len(self.jobs) == 1 and failed:
-            j = failed[0]
-            hint = ytdl.error_hint(j.out)
-            self._status(t("yt_failed") + "\n" + (t(hint) + "\n" if hint else "") + ytdl.last_error(j.out))
-            return
-        if failed:
-            self._status(t("yt_list_result", ok=len(ok), fail=len(failed)))
-        else:
+        self._queue_remove(j)
+
+    def _queue_remove(self, j):
+        row = self.rows.pop(j, None)
+        if row is not None:
+            self.qlay.removeWidget(row)
+            row.deleteLater()
+        if j in self.queue:
+            self.queue.remove(j)
+        self._queue_ui()
+
+    def _queue_clear(self):
+        for j in [x for x in self.queue if x.state in ("done", "fail", "cancel")]:
+            self._queue_remove(j)
+        if not self.queue:
             self._status("")
 
-    def _cancel(self):
-        if self.downloading:
-            self.downloading = False
-            for j in self.jobs:
+    def _queue_stop_all(self):
+        for j in self.queue:
+            if j.state in ("wait", "run", "merge", "retry"):
                 j.cancel()
-                self._set_row_state(j)
-            self._sync_controls()
-            self._status(t("yt_cancelled"))
-            return
-        if self._installing:
-            self._cancel_install = True
-            return
-        self._stop_info()
-        self.reject()
+                self.rows[j].refresh()
+        self._queue_ui()
 
-    def closeEvent(self, e):
-        if self.downloading:
-            self._cancel()
+    # ------------------------------------------------------------------ kapanış
+    def _shutdown(self):
+        """Uygulama kapanırken: süren indirmeleri durdur (yarım süreç kalmasın)."""
         self._cancel_install = True
         self._stop_info()
+        for j in self.queue:
+            j.cancel()
+        if self._thumbs is not None:
+            self._thumbs.close()
+
+    def _hide_window(self):
+        """Pencere kapanınca sıra arka planda sürer (pencere tek örnek, yeniden açılınca görünür)."""
+        self._stop_info()
+        self._info_timer.stop()
+        if self._queue_active():
+            if hasattr(self.win, "osd"):
+                self.win.osd(t("yt_bg_running"))
+        elif self._installing:
+            self._cancel_install = True
+
+    def closeEvent(self, e):
+        self._hide_window()
         super().closeEvent(e)
 
     def reject(self):
-        if self.downloading:
-            self._cancel()
-        self._stop_info()
+        self._hide_window()
         super().reject()
-
-    def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_Escape and (self.downloading or self._installing):
-            self._cancel()
-            return
-        super().keyPressEvent(e)
