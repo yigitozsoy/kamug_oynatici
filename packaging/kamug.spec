@@ -12,6 +12,8 @@ hiddenimports = [
     "imagecodecs._jpegxl", "imagecodecs._shared", "imagecodecs._imcd",
     # İsteğe bağlı STEP motoru (gmsh.py, <exe>\step\ klasöründen yüklenir) bu standart modülleri kullanır
     "ctypes.util", "signal", "platform",
+    # BiRefNet için ilk kullanımda inen onnxruntime (tools\onnxruntime) bu standart modülleri içe aktarır
+    "socket", "pickle", "datetime", "textwrap", "sysconfig", "inspect", "dis", "ast", "tokenize", "annotationlib",
 ]
 for pkg in ("imageio_ffmpeg", "pillow_heif"):
     d, b, h = collect_all(pkg)
@@ -30,6 +32,7 @@ EXCLUDES = [
     "PyQt6.QtTest", "PyQt6.QtDesigner", "PyQt6.QtHelp", "PyQt6.QtPdf", "PyQt6.QtPdfWidgets",
     "PyQt6.QtMultimedia", "PyQt6.QtMultimediaWidgets", "PyQt6.QtPositioning", "PyQt6.QtSensors",
     "PyQt6.QtSerialPort", "PyQt6.QtCharts",  # QtOpenGL 3D görüntüleyici için gerekli
+    "onnxruntime",   # BiRefNet: ilk kullanımda tools\onnxruntime'a iner (DirectML); gömülü olan onu gölgelerdi
     "gmsh",   # STEP motoru ana pakete girmez; build.ps1 ayrı "step" klasörüne koyar (kurulumda isteğe bağlı)
 ]
 

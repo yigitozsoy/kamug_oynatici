@@ -3,11 +3,12 @@ import copy
 import os
 
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QRectF
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QRectF, QThread
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider, QPushButton, QScrollArea,
                              QSpinBox, QCheckBox, QFileDialog, QMessageBox, QGridLayout, QComboBox, QButtonGroup)
 
 from . import image_io, thumbs
+from .config import prefs
 from .i18n import t
 from .widgets import IconButton, Chip, Pill, Divider
 
@@ -40,9 +41,20 @@ def render(img: Image.Image, st: dict, skip_crop=False, final=False) -> Image.Im
             img = img.crop(box)
 
     if st.get("bg"):
-        from .bgremove import remove_background
         b = st["bg"]
-        img = remove_background(img, b.get("color"), b.get("tol", 20), b.get("edge", True), b.get("feather", 6))
+        if b.get("mode") == "ai" and not skip_crop:
+            # BiRefNet: maske önizlemede arka planda hesaplanır (hazır değilse resim olduğu gibi kalır),
+            # kaydederken hazır değilse burada hesaplanır
+            from . import birefnet
+            key = birefnet.mask_key(b.get("src"), st)
+            m = birefnet.cached(key)
+            if m is None and final:
+                m = birefnet.compute(img, key)
+            if m is not None:
+                img = birefnet.apply_mask(img, m)
+        elif b.get("mode") != "ai":
+            from .bgremove import remove_background
+            img = remove_background(img, b.get("color"), b.get("tol", 20), b.get("edge", True), b.get("feather", 6))
 
     alpha = None
     if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
@@ -124,6 +136,39 @@ def _vignette(rgb, strength):
     mask = small.point(lambda v: int(255 - min(255, v * strength * 1.2)))
     black = Image.new("RGB", (w, h), (0, 0, 0))
     return Image.composite(rgb, black, mask)
+
+
+_jobs = set()   # düzenleyici kapansa da iş bitene kadar QThread silinmesin
+
+
+class _MaskJob(QThread):
+    """BiRefNet maskesi (gerekirse önce indirme) arka planda."""
+    progress = pyqtSignal(str)
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, img, key, parent=None):
+        super().__init__(parent)
+        self.img, self.key = img, key
+        self.cancel = False
+
+    def run(self):
+        from . import birefnet
+        try:
+            if birefnet.missing_downloads():
+                def dl(name, a, b):
+                    self.progress.emit(t("tr_downloading", name=name, a=f"{a / 1048576:.0f}",
+                                         b=f"{b / 1048576:.0f}" if b else "?"))
+                birefnet.download_all(dl, lambda: self.cancel)
+                self.progress.emit(t("bg_ai_working"))
+            birefnet.compute(self.img, self.key)
+        except InterruptedError:
+            self.failed.emit("cancelled")
+            return
+        except Exception as e:      # noqa: BLE001
+            self.failed.emit(str(e) or e.__class__.__name__)
+            return
+        self.done.emit(self.key)
 
 
 class _Slider(QWidget):
@@ -294,6 +339,35 @@ class ImageEditPanel(QWidget):
         self.chk_bg = QCheckBox(t("bg_remove_on"))
         self.chk_bg.toggled.connect(self._bg_toggled)
         lay.addWidget(self.chk_bg)
+        # Yöntem: yapay zekâ (BiRefNet, nesneyi kendisi bulur) | renk (düz zemin)
+        mrow = QHBoxLayout()
+        mrow.setSpacing(6)
+        self.bg_mode_group = QButtonGroup(self)
+        self.bg_mode_btns = {}
+        for m, key in (("ai", "bg_mode_ai"), ("color", "bg_mode_color")):
+            c = Chip(t(key))
+            c.setToolTip(t(key + "_tip"))
+            self.bg_mode_group.addButton(c)
+            c.clicked.connect(lambda _=False, m=m: self._bg_mode(m))
+            self.bg_mode_btns[m] = c
+            mrow.addWidget(c)
+        mrow.addStretch(1)
+        lay.addLayout(mrow)
+
+        self.bg_ai_box = QWidget()
+        ab = QVBoxLayout(self.bg_ai_box)
+        ab.setContentsMargins(0, 0, 0, 0)
+        ab.setSpacing(6)
+        self.lbl_bgai = QLabel()
+        self.lbl_bgai.setObjectName("Secondary")
+        self.lbl_bgai.setWordWrap(True)
+        ab.addWidget(self.lbl_bgai)
+        lay.addWidget(self.bg_ai_box)
+
+        self.bg_color_box = QWidget()
+        lay_c = QVBoxLayout(self.bg_color_box)
+        lay_c.setContentsMargins(0, 0, 0, 0)
+        lay_c.setSpacing(8)
         brow = QHBoxLayout()
         self.lbl_bgcol = QLabel()
         self.lbl_bgcol.setFixedSize(26, 26)
@@ -309,23 +383,25 @@ class ImageEditPanel(QWidget):
         brow.addWidget(b_auto)
         brow.addWidget(b_pick)
         brow.addStretch(1)
-        lay.addLayout(brow)
+        lay_c.addLayout(brow)
         self.sl_bgtol = _Slider(t("bg_tolerance"), 1, 60, lambda v: self._bg_set(tol=v), self._push)
         self.sl_bgtol.set(20)
-        lay.addWidget(self.sl_bgtol)
+        lay_c.addWidget(self.sl_bgtol)
         self.sl_bgfe = _Slider(t("bg_feather"), 0, 30, lambda v: self._bg_set(feather=v), self._push)
         self.sl_bgfe.set(6)
-        lay.addWidget(self.sl_bgfe)
+        lay_c.addWidget(self.sl_bgfe)
         self.chk_bgedge = QCheckBox(t("bg_edge_only"))
         self.chk_bgedge.setChecked(True)
         self.chk_bgedge.setToolTip(t("bg_edge_only_tip"))
         self.chk_bgedge.toggled.connect(lambda v: self._bg_set(edge=v))
-        lay.addWidget(self.chk_bgedge)
+        lay_c.addWidget(self.chk_bgedge)
         note = QLabel(t("bg_note"))
         note.setObjectName("Secondary")
         note.setWordWrap(True)
-        lay.addWidget(note)
+        lay_c.addWidget(note)
+        lay.addWidget(self.bg_color_box)
         self._bg_color_ui(None)
+        self._bg_mode_ui(self._bg_default_mode())
         lay.addWidget(Divider())
 
         lay.addWidget(self._title(t("resize")))
@@ -461,22 +537,133 @@ class ImageEditPanel(QWidget):
             self.lbl_bgcol.setStyleSheet("border: 2px dashed #888; border-radius: 13px;")
             self.lbl_bgcol.setToolTip(t("bg_color") + ": " + t("automatic"))
 
+    @staticmethod
+    def _bg_default_mode():
+        return "color" if prefs.get("bg_mode", "ai") == "color" else "ai"
+
+    def _bg_cur_mode(self):
+        return next((m for m, b in self.bg_mode_btns.items() if b.isChecked()), "ai")
+
+    def _bg_mode_ui(self, mode):
+        self.bg_mode_btns[mode].setChecked(True)
+        self.bg_ai_box.setVisible(mode == "ai")
+        self.bg_color_box.setVisible(mode != "ai")
+        if mode == "ai":
+            self._bg_ai_status()
+
+    def _bg_new(self, mode):
+        if mode == "ai":
+            return {"mode": "ai", "src": self.item.path}
+        return {"mode": "color", "color": None, "tol": self.sl_bgtol.s.value(), "feather": self.sl_bgfe.s.value(),
+                "edge": self.chk_bgedge.isChecked()}
+
+    def _bg_mode(self, mode):
+        prefs.set("bg_mode", mode)
+        self._bg_mode_ui(mode)
+        bg = self.state.get("bg")
+        if bg and bg.get("mode", "color") != mode:
+            self._push()
+            self.state["bg"] = self._bg_new(mode)
+            if mode == "color":
+                self._bg_color_ui(None)
+            self._schedule()
+
     def _bg_toggled(self, on):
         self._push()
         if on:
-            self.state["bg"] = {"color": None, "tol": self.sl_bgtol.s.value(), "feather": self.sl_bgfe.s.value(),
-                                "edge": self.chk_bgedge.isChecked()}
+            mode = self._bg_cur_mode()
+            if mode == "ai" and not self._bg_ai_confirm():
+                self.history.pop()
+                self.chk_bg.blockSignals(True)
+                self.chk_bg.setChecked(False)
+                self.chk_bg.blockSignals(False)
+                return
+            self.state["bg"] = self._bg_new(mode)
         else:
             self.state["bg"] = None
         self._fmt_changed()
         self._schedule()
 
+    # BiRefNet ----------------------------------------------------------
+    def _bg_ai_confirm(self):
+        """Model / çalışma zamanı eksikse indirme onayı ister."""
+        from . import birefnet
+        mb = birefnet.download_mb()
+        if not mb:
+            return True
+        r = QMessageBox.question(self, t("bg_remove"), t("bg_ai_download_q", mb=mb))
+        return r == QMessageBox.StandardButton.Yes
+
+    def _bg_ai_key(self):
+        from . import birefnet
+        bg = self.state.get("bg")
+        if not bg or bg.get("mode") != "ai" or self.proxy is None:
+            return None
+        return birefnet.mask_key(bg.get("src"), self.state)
+
+    def _bg_ai_ensure(self):
+        """Geçerli görünüm için maske yoksa arka planda hesaplatır."""
+        from . import birefnet
+        key = self._bg_ai_key()
+        if key is None or birefnet.cached(key) is not None:
+            return
+        job = getattr(self, "_mask_job", None)
+        if job is not None and job.isRunning():
+            return      # bitince yeniden bakılır
+        st = dict(DEFAULT_STATE, rot=self.state["rot"], flip_h=self.state["flip_h"], flip_v=self.state["flip_v"],
+                  crop=self.state["crop"])
+        base = render(self.proxy, st)
+        self._mask_job = _MaskJob(base, key)
+        _jobs.add(self._mask_job)
+        self._mask_job.finished.connect(lambda j=self._mask_job: _jobs.discard(j))
+        self._mask_job.progress.connect(self._bg_ai_progress)
+        self._mask_job.done.connect(self._bg_ai_done)
+        self._mask_job.failed.connect(self._bg_ai_failed)
+        self._bg_ai_progress(t("bg_ai_working"))
+        self._mask_job.start()
+
+    def _bg_ai_progress(self, text):
+        self.lbl_bgai.setText(text)
+
+    def _bg_ai_done(self, key):
+        self._bg_ai_status()
+        self._schedule()
+
+    def _bg_ai_failed(self, msg):
+        self._bg_ai_status()
+        if msg == "cancelled":
+            return
+        QMessageBox.warning(self, t("bg_remove"), t("bg_ai_failed") + "\n" + msg)
+        bg = self.state.get("bg")
+        if bg and bg.get("mode") == "ai":
+            self.state["bg"] = None
+            self.chk_bg.blockSignals(True)
+            self.chk_bg.setChecked(False)
+            self.chk_bg.blockSignals(False)
+            self._fmt_changed()
+            self._schedule()
+
+    def _bg_ai_status(self):
+        from . import birefnet
+        txt = t("bg_ai_note")
+        mb = birefnet.download_mb()
+        if mb:
+            txt += " " + t("bg_ai_first", mb=mb)
+        elif birefnet.last_device:
+            txt += " " + t("bg_ai_device_gpu" if birefnet.last_device == "gpu" else "bg_ai_device_cpu")
+        self.lbl_bgai.setText(txt)
+
     def _bg_set(self, **kw):
         if "color" in kw:
             self._bg_color_ui(kw["color"])
-        if not self.state.get("bg"):
+        if not self.state.get("bg") or self.state["bg"].get("mode") == "ai":
             if "color" in kw:
-                self.chk_bg.setChecked(True)
+                self._bg_mode_ui("color")
+                prefs.set("bg_mode", "color")
+                if self.state.get("bg"):
+                    self.state["bg"] = self._bg_new("color")
+                else:
+                    self.chk_bg.setChecked(True)
                 self.state["bg"]["color"] = kw["color"]
                 self._schedule()
             return
@@ -516,6 +703,8 @@ class ImageEditPanel(QWidget):
         self.chk_bg.setChecked(bool(bg))
         self.chk_bg.blockSignals(False)
         self._bg_color_ui(bg.get("color") if bg else None)
+        if bg:
+            self._bg_mode_ui(bg.get("mode", "color"))
         self._fmt_changed()
         self._sync_resize_fields()
 
@@ -658,6 +847,7 @@ class ImageEditPanel(QWidget):
         if self.proxy is None or self.cropping:
             return
         out = render(self.proxy, self.state)
+        self._bg_ai_ensure()
         self.viewer.set_image(image_io.pil_to_qimage(out), keep_view=not reset_view)
         self.btn_undo.setEnabled(bool(self.history))
         self.btn_redo.setEnabled(bool(self.redo_stack))
@@ -721,6 +911,10 @@ class ImageEditPanel(QWidget):
 
     def _save(self, path):
         if self.full is None or self._saving:
+            return
+        job = getattr(self, "_mask_job", None)
+        if self._bg_ai_key() is not None and job is not None and job.isRunning():
+            self.win.osd(t("bg_ai_busy"))       # maske (ya da model indirmesi) henüz bitmedi
             return
         self._saving = True
         self._set_enabled(False)

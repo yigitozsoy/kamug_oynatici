@@ -98,6 +98,9 @@ DEFAULTS = {
     "tr_lang": "auto",          # auto | tr | en
     "tr_gpu": False,
     "ocr_engine": "windows",    # windows (hızlı) | vlm (gelişmiş okuma: el yazısı + formüller, ~2,9 GB iner)            # NVIDIA ekran kartıyla hızlandır (CUDA sürümü ayrıca iner)
+    "bg_mode": "ai",            # görsel düzenleyicide arka plan kaldırma yöntemi: ai (BiRefNet) | color
+    "bg_ai_model": "best",      # best (~930 MB) | fast (~215 MB), birefnet.MODELS
+    "bg_ai_gpu": True,          # DirectML (her marka ekran kartı); olmazsa işlemci
     "yt_cookies": "",           # "" | tarayıcı adı | cookies.txt yolu
     "dev_mode": False,          # Shift+" ile açılır; açıkken " geliştirici konsolunu açar (console.py)
     "console_history": [],

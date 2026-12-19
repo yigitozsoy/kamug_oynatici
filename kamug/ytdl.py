@@ -195,10 +195,11 @@ def format_args(quality="best", content="both"):
 
 
 def download_command(url, folder, quality="best", ffmpeg=None, subs=True, cookies="", impersonate=False,
-                     content="both", name=None):
+                     content="both", name=None, referer="", fmt=None, ext=None):
     """Tek video için yt-dlp komutu. İlerleme satırları "kamug-progress <inen> <toplam> <tahmini> <hız>", dosya
     bitince "kamug-file <yol>". name: uzantısız dosya adı şablonu (listede "003 - %(title)s [%(id)s]")."""
-    out = os.path.join(folder, (name or "%(title).150B [%(id)s]") + ".%(ext)s")
+    # ext: uzantıyı zorla (sayfadan bulunan adres "remote_control.php" gibi bir yere yönlenince .php olmasın)
+    out = os.path.join(folder, (name or "%(title).150B [%(id)s]") + "." + (ext or "%(ext)s"))
     cmd = [exe_path(), "--newline", "--no-playlist", "--no-mtime", "--progress",
            "--progress-template", "download:kamug-progress %(progress.downloaded_bytes)s %(progress.total_bytes)s "
                                   "%(progress.total_bytes_estimate)s %(progress.speed)s",
@@ -214,7 +215,9 @@ def download_command(url, folder, quality="best", ffmpeg=None, subs=True, cookie
         langs = ",".join(f"{x}.*" for x in sub_langs()) + ",-live_chat"   # tr, tr-TR, en-US ... (sohbet hariç)
         cmd += ["--write-subs", "--write-auto-subs", "--sub-langs", langs, "--convert-subs", "srt",
                 "--ignore-errors"]
-    cmd += format_args(quality, content)
+    if referer:
+        cmd += ["--referer", referer]
+    cmd += ["-f", fmt] if fmt else format_args(quality, content)
     if content == "audio" or quality == "audio":
         cmd += ["-x", "--audio-format", "m4a"]
     return cmd + ["--", url]
@@ -304,6 +307,73 @@ def parse_line(line):
     if line.startswith("[Merger]") or line.startswith("[ExtractAudio]"):
         return ("phase", "merge")
     return None
+
+
+# ---------------------------------------------------------------------- sayfadaki video (yedek yol)
+# yt-dlp'nin tanımadığı bazı siteler video adresini sayfaya gömülü oynatıcı verisinde (ör. HTML kodlu JSON) tutar;
+# yt-dlp'nin genel yöntemi oraya bakmaz ("Unsupported URL"). Sayfa yt-dlp'nin kendisiyle, tarayıcı gibi görünerek
+# alınır (Cloudflare normal isteği reddediyor), içindeki mp4/m3u8/webm adresleri çıkarılır, seçilen kalite indirilir.
+
+def unsupported(text):
+    """yt-dlp bu siteyi tanımadı mı (genel yöntem de video bulamadı)?"""
+    return "unsupported url" in (text or "").lower()
+
+
+def page_command(url, cookies=""):
+    """Sayfayı indirmeden alır: çalışma klasörüne "*.dump" dosyaları yazılır (QProcess'te o klasörde çalıştır)."""
+    return [exe_path(), "--simulate", "--no-playlist", "--write-pages"] + _common(cookies, True) + ["--", url]
+
+
+_VIDEO_URL = re.compile(r"https?://[^\s\"'<>\\]+?\.(?:mp4|m3u8|webm|mov|m4v)(?:[/?#][^\s\"'<>\\]*)?", re.I)
+_SKIP_VIDEO = re.compile(r"preview|trailer|thumb|sprite|teaser|/ads?/|banner", re.I)
+
+
+def scan_page(text):
+    """Sayfa metninden (başlık, [{"url", "height"}]) — yüksek kalite önce. HTML/JSON kaçışları çözülür."""
+    import html as _html
+    s = text or ""
+    for _ in range(3):                  # &amp;quot; gibi iç içe kaçışlar
+        u = _html.unescape(s)
+        if u == s:
+            break
+        s = u
+    s = s.replace("\\/", "/").replace("\\u0026", "&").replace("\\u002F", "/")
+    title = ""
+    # içerik tırnağı eşleşen tırnakla biter (başlıktaki kesme işareti ' kesmesin)
+    m = (re.search(r'<meta[^>]+property=["\']og:title["\'][^>]+content=(["\'])(.*?)\1', s, re.I | re.S)
+         or re.search(r"<title[^>]*>()([^<]+)</title>", s, re.I))
+    if m:
+        title = re.split(r"\s+[|\u2013\u2014-]\s+[^|\u2013\u2014-]+$", m.group(2).strip())[0].strip()
+    out, seen = [], set()
+    for v in _VIDEO_URL.finditer(s):
+        u = v.group(0).rstrip(".,;)")
+        if u in seen or _SKIP_VIDEO.search(u):
+            continue
+        seen.add(u)
+        h = re.search(r"[_/.-](\d{3,4})p\b", u, re.I)
+        out.append({"url": u, "height": int(h.group(1)) if h else 0})
+    out.sort(key=lambda c: (c["height"], ".m3u8" in c["url"].lower()), reverse=True)
+    return title, out
+
+
+def direct_ext(url):
+    """Sayfadan bulunan adresin dosya uzantısı (m3u8 akışı mp4 olarak birleşir)."""
+    m = re.search(r"\.(mp4|m4v|webm|mov|m3u8)(?:[/?#]|$)", url or "", re.I)
+    e = m.group(1).lower() if m else "mp4"
+    return {"m3u8": "mp4", "m4v": "mp4"}.get(e, e)
+
+
+def pick_video(cands, quality="best"):
+    """Seçilen kaliteye uyan adres: "720" → 720p ya da altındaki en iyisi; "best" → en yüksek."""
+    if not cands:
+        return None
+    known = [c for c in cands if c["height"]]
+    if not known:
+        return cands[0]["url"]
+    if str(quality).isdigit():
+        fit = [c for c in known if c["height"] <= int(quality)]
+        return (fit[0] if fit else known[-1])["url"]
+    return known[0]["url"]
 
 
 def error_hint(text):

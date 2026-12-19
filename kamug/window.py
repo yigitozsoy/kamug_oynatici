@@ -332,6 +332,7 @@ class MainWindow(QMainWindow):
         tb.theme_clicked.connect(self.toggle_theme)
         tb.pin_clicked.connect(lambda: self.set_pinned(not self._pinned))
         tb.download_clicked.connect(self.open_link_entry)
+        tb.downloads_clicked.connect(lambda: self.open_link_dialog())
         tb.update_clicked.connect(self.show_update)
         tb.prefs_clicked.connect(self.show_preferences)
         tb.sidebar_clicked.connect(self.toggle_sidebar)
@@ -1464,6 +1465,7 @@ class MainWindow(QMainWindow):
     def seek_to(self, ms):
         if not self.engine or not self.current or not self.current.is_playable:
             return
+        restarted = self._ended
         if self._ended:
             self._ended = False
             self.engine.stop()
@@ -1471,6 +1473,20 @@ class MainWindow(QMainWindow):
         self.engine.set_time(int(ms))
         self._vt = (int(ms), time.perf_counter())
         self.overlay.set_time(int(ms), self.engine.get_length())
+        if restarted:
+            # biten video yeniden başlarken VLC hazır olmadan gelen konum yok sayılıyor: oynamaya başlayınca tekrarla
+            self._seek_when_playing(int(ms), 40)
+
+    def _seek_when_playing(self, ms, tries):
+        if not self.engine:
+            return
+        if self.engine.is_playing() and self.engine.get_length() > 0:
+            if abs(self.engine.get_time() - ms) > 700:
+                self.engine.set_time(ms)
+                self._vt = (ms, time.perf_counter())
+            return
+        if tries > 0:
+            QTimer.singleShot(50, lambda: self._seek_when_playing(ms, tries - 1))
 
     def seek_relative(self, delta_ms, bubble=True):
         if not self.engine or not self.current or not self.current.is_playable:

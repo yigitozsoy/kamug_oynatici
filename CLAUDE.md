@@ -253,6 +253,15 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   ve aç" aynı sıraya `batch["open"]` ile girer, bitince açar ve başka iş yoksa pencereyi kapatır. Oynatma listesinde
   seçilenler `_enqueue_list` ile `<klasör>\<liste adı>`ya. Aynı anda 1-3 (`yt_parallel`, varsayılan 2). Video yoksa
   (`photo_candidate`) aynı kartta gallery-dl ile tekrar.
+  **Sayfadaki video (yedek yol):** yt-dlp "Unsupported URL" derse (`ytdl.unsupported`) kart "scan" durumuna geçer:
+  `ytdl.page_command` sayfayı yt-dlp'nin kendisiyle tarayıcı gibi alır (`--simulate --write-pages --impersonate`,
+  Cloudflare normal isteği reddediyor; geçici klasör `%LOCALAPPDATA%\kamug\pages`), `scan_page` HTML/JSON kaçışlarını
+  çözüp mp4/m3u8/webm adreslerini (önizleme/trailer hariç) yüksek kalite önce çıkarır, `pick_video` seçili kaliteyi
+  seçer; aynı kartta `direct` iş: referer = sayfa, `-f b`, uzantı `direct_ext` ile zorlanır (KVS sitelerinde adres
+  `remote_control.php`'ye yönlenir, yoksa .php kaydolur), ad sayfa başlığından. Tekrar dene sayfayı yeniden tarar
+  (adresteki erişim anahtarı eskir). pimpbunny.com ile denendi (indirmeden, `--simulate`).
+  **Başlık çubuğu indirme göstergesi:** `titlebar.DownloadChip` ("kamug •••" yanında), sıra sürerken halka + yüzde,
+  bitince 8 sn "İndi"; tıklayınca indirme penceresi. Yüzde o turun işleri (`DownloadDialog._round`, `_report`).
   Basılı tutunca hızlanma: `hold_rate` (1.5–4x), `hold_area` (anywhere | right).
   **Profil ızgarası (social.py, profile_dialog.py):** `social.profile_info(url)` kanal/profil linkini tanır (YouTube
   @kanal/channel/c/user + videos/shorts/streams sekmeleri, TikTok @kullanıcı, Instagram kullanıcı posts/reels,
@@ -315,6 +324,14 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   (yoksa model çözüm uyduruyor). 2B model satır atlıyordu. `clean()` kod çiti / tabular / tekrar döngüsünü temizler.
   Kayıtta LaTeX kalır (yazıt, TXT, kopyala); panelde `RowModel.math` → `to_display` (σ, ≤, (a)/(b), x²).
   `data["ocr"]["engine"]` hangi yolla okunduğunu tutar. Panelde boş durumda ve ••• menüsünde diğer yol düğmesi.
+- **Yapay zekâ arka plan kaldırma (birefnet.py, 2026-12-19):** görsel düzenleyicide "Arka planı kaldır" altında
+  Yapay zekâ | Renk çipleri (`bg_mode`, varsayılan ai; renk yolu eski `bgremove.py`). BiRefNet ONNX (ZhengPeng7 GitHub
+  v1 sürümü; `bg_ai_model` best ~930 MB | fast ~215 MB) + onnxruntime-directml 1.24.4 (PyPI'den bu Python'un cpXY
+  tekerleği, sha256 denetimi, yalnızca `onnxruntime/` → `tools\onnxruntime`, sys.path başına). Kaynaktan çalışırken
+  kurulu onnxruntime da yeter. `bg_ai_gpu` (DirectML) başarısızsa işlemciyle tekrar. Durum `{"mode": "ai", "src": yol}`;
+  maske 1024x1024, anahtar dosya + model + döndürme/çevirme/kırpma, önizlemede `_MaskJob` arka planda hesaplar
+  (hazır değilse resim olduğu gibi), kaydederken `render(final=True)` hazır maskeyi kullanır. İşlemcide ~14-25 sn.
+  DirectML yolu ve indirilen tekerlekten içe aktarma henüz denenmedi (bu oturumda çalıştırma izni çıkmadı).
 - **Kenar okları (‹ ›):** videoda/seste overlay kendisi çizer (`paint_arrow`, tıklama `_arrow_at`); görselde
   `ImageViewer`'ın alt widget'ları (`EdgeArrow`), saydamlık `overlay.controls_opacity` sinyalini izler. 3D'de yok
   (GL penceresi üstünde Qt widget'ı görünmez). Tercih `edge_arrows` (varsayılan açık). İleri/geri artık türe

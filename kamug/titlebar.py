@@ -1,6 +1,6 @@
 """Üst çubuk: solda logo, ortada (isteğe bağlı) arama, sağda işlem düğmeleri ve pencere kontrolleri."""
 from PyQt6.QtCore import Qt, pyqtSignal, QRectF, QPointF, QEvent
-from PyQt6.QtGui import QPainter, QColor, QPen
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QFontMetrics
 from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QLineEdit, QToolButton, QSizePolicy
 
 from .i18n import t
@@ -81,6 +81,114 @@ class TrafficLights(QWidget):
         p.end()
 
 
+class DownloadChip(QWidget):
+    """Başlık çubuğunda, "kamug •••" yanında "İndirmeler" sekmesi: sırada iş oldukça görünür; inerken halka +
+    toplam yüzde, bitince kaç tanesinin indiği. Tıklayınca indirme penceresi (sırası) açılır."""
+    clicked = pyqtSignal()
+    R = 8
+    SEP = "  ·  "
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.frac = 0.0
+        self.state = ""                 # "" | run | done | fail
+        self.text = ""
+        self._hover = False
+        self.label = t("dl_chip_label")
+        self.setFixedHeight(30)
+        self.hide()
+
+    def set_progress(self, frac, running, done, failed, total, items=None):
+        """İndirmeler sekmesi: sırada iş oldukça görünür ("İndirmeler · %43" / "· 3 indi"); sıra boşalınca gizlenir.
+        running: inen + bekleyen; done / failed: bu turda bitenler; total: bu turun iş sayısı; items: sıradaki tüm iş."""
+        from .config import prefs
+        items = total if items is None else items
+        if running:
+            self.state = "run"
+            p = int(max(0.0, min(1.0, frac)) * 100)
+            self.frac = frac
+            self.text = f"%{p}" if prefs.get("language", "tr") == "tr" else f"{p}%"
+            self.setToolTip(t("dl_chip_tip", done=done, n=total, p=p))
+        elif items:
+            self.state = "fail" if failed and not done else "done"
+            self.frac = 1.0
+            if done and failed:
+                self.text = t("dl_chip_partial", ok=done, fail=failed)
+            elif failed:
+                self.text = t("dl_chip_failed", n=failed)
+            elif done:
+                self.text = t("dl_chip_done", n=done)
+            else:
+                self.text = ""
+            self.setToolTip(t("dl_chip_done_tip"))
+        else:
+            self.state = ""
+        self.setVisible(bool(running or items))
+        fm = QFontMetrics(self._font())
+        w = 10 + 20 + 7 + fm.horizontalAdvance(self.label)
+        if self.text:
+            w += fm.horizontalAdvance(self.SEP + self.text)
+        self.setFixedWidth(w + 12)
+        self.update()
+
+    def _font(self):
+        f = QFont(self.font())
+        f.setPixelSize(12)
+        f.setWeight(QFont.Weight.DemiBold)
+        return f
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, _e):
+        from . import icons
+        from .theme import color, qcolor
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if self._hover:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(qcolor(color("hover")))
+            p.drawRoundedRect(QRectF(self.rect()), self.R, self.R)
+        h = self.height()
+        cx, cy, r = 10 + 10, h / 2, 9.0
+        ring = QRectF(cx - r, cy - r, 2 * r, 2 * r)
+        track = QColor(qcolor(color("text")))
+        track.setAlpha(55)
+        p.setPen(QPen(track, 2.2))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(ring)
+        fg = qcolor(color("text"))
+        if self.state == "run":
+            pen = QPen(fg, 2.2)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawArc(ring, 90 * 16, -int(360 * 16 * max(0.02, min(1.0, self.frac))))
+        name = {"done": "check", "fail": "error"}.get(self.state, "download")
+        ic = icons.icon(name, color("text"), 12).pixmap(12, 12)
+        p.drawPixmap(int(cx - 6), int(cy - 6), ic)
+        f = self._font()
+        p.setFont(f)
+        p.setPen(fg)
+        x = cx + r + 7
+        p.drawText(QRectF(x, 0, self.width(), h), Qt.AlignmentFlag.AlignVCenter, self.label)
+        if self.text:
+            x += QFontMetrics(f).horizontalAdvance(self.label)
+            p.setPen(qcolor(color("text2")))
+            p.drawText(QRectF(x, 0, self.width(), h), Qt.AlignmentFlag.AlignVCenter, self.SEP + self.text)
+        p.end()
+
+
 class TitleBar(QWidget):
     search_changed = pyqtSignal(str)
     open_file = pyqtSignal()
@@ -88,6 +196,7 @@ class TitleBar(QWidget):
     theme_clicked = pyqtSignal()
     pin_clicked = pyqtSignal()
     download_clicked = pyqtSignal()
+    downloads_clicked = pyqtSignal()        # indirme göstergesi (sıra sürerken)
     update_clicked = pyqtSignal()
     prefs_clicked = pyqtSignal()
     sidebar_clicked = pyqtSignal()
@@ -136,6 +245,13 @@ class TitleBar(QWidget):
         # "kamug" küçük harflerinin görsel ortasıyla aynı hizada dursun
         self.left_box.setContentsMargins(0, 6, 0, 0)
         lay.addLayout(self.left_box)
+        # indirme sırası sürerken: halka + yüzde (tıklayınca indirme penceresi)
+        self.dl_chip = DownloadChip(self)
+        self.dl_chip.clicked.connect(self.downloads_clicked.emit)
+        self.dl_box = QHBoxLayout()
+        self.dl_box.setContentsMargins(4, 6, 0, 0)
+        self.dl_box.addWidget(self.dl_chip)
+        lay.addLayout(self.dl_box)
 
         lay.addStretch(1)
         self.search = QLineEdit(self)
@@ -235,6 +351,7 @@ class TitleBar(QWidget):
         self.setFixedHeight(h)
         self._lay.setContentsMargins(16 if mac else 12, 0, 10 if lights else 0, 0)
         self.left_box.setContentsMargins(0, 0 if mac else 6, 0, 0)
+        self.dl_box.setContentsMargins(4, 0 if mac else 6, 0, 0)
         for w in self._tb_widgets.values():
             n = 32 if mac else (36 if w is self.btn_prefs else 40)
             w.setFixedSize(n, n)

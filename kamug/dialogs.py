@@ -602,6 +602,13 @@ class PreferencesDialog(ThemedDialog):
         b.clicked.connect(self._clear_cache)
         lay.addWidget(_row(t("thumb_cache"), b, self._cache_size()))
 
+        from . import birefnet
+        lay.addWidget(_subsection(t("bg_remove"), ""))
+        lay.addWidget(_row(t("p_bg_model"), self._combo("bg_ai_model", [(t("bg_model_best"), "best"),
+                                                                         (t("bg_model_fast"), "fast")]),
+                           t("p_bg_model_desc", a=birefnet.MODELS["best"][1], b=birefnet.MODELS["fast"][1])))
+        lay.addWidget(_row(t("p_bg_gpu"), self._toggle("bg_ai_gpu", default=True), t("p_bg_gpu_desc")))
+
         from . import ytdl
         lay.addWidget(_subsection(t("yt_title"), ""))
         lay.addWidget(_row(t("p_yt_enabled"), self._toggle("yt_enabled", self._personal_changed), t("p_yt_enabled_desc")))

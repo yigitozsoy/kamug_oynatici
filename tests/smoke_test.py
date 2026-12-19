@@ -371,6 +371,23 @@ def _bgremove():
     assert ico.getpixel((0, 0))[3] == 0, "ICO saydam değil"
 
 
+@check("yapay zekâ arka plan kaldırma (BiRefNet maskesi önbellekten, model indirmeden)")
+def _birefnet():
+    from kamug import birefnet
+    src = image_io.open_pil(M("white_bg.jpg"))
+    st = dict(DEFAULT_STATE, rot=90, bg={"mode": "ai", "src": "x.jpg"})
+    key = birefnet.mask_key("x.jpg", st)
+    assert render(src, st).mode != "RGBA", "maske yokken önizleme değişmemeli"
+    m = Image.new("L", (birefnet.SIZE, birefnet.SIZE), 0)
+    m.paste(255, (256, 256, 768, 768))
+    birefnet.store(key, m)
+    r = render(src, st, final=True)
+    a = np.asarray(r.getchannel("A"))
+    assert r.mode == "RGBA" and a[2, 2] == 0 and a[a.shape[0] // 2, a.shape[1] // 2] == 255
+    assert birefnet.cached(birefnet.mask_key("x.jpg", dict(st, rot=0))) is None   # döndürünce yeni maske
+    assert birefnet.missing_downloads(), "geçici LOCALAPPDATA'da model olmamalı"
+
+
 @check("ffmpeg: süre, çözünürlük, kare, kapak, etiket, dalga formu")
 def _ffmpeg():
     err = thumbs.probe(M("video.mp4"))
@@ -1230,6 +1247,8 @@ def gui_tests(done):
         cmd = ytdl.download_command("https://youtu.be/x", TMP, "720", thumbs.FFMPEG)
         assert "res:720,ext:mp4:m4a" in cmd and cmd[-1] == "https://youtu.be/x" and "--no-playlist" in cmd
         assert ytdl.format_args("720", "video")[:2] == ["-f", "bv/bv*"]
+        oc = ytdl.download_command("https://a/b", TMP, ext="mp4", name="Ad", fmt="b", referer="https://a/")
+        assert oc[oc.index("-o") + 1].endswith("Ad.mp4") and "--referer" in oc and oc[oc.index("-f") + 1] == "b"
         assert "-x" in ytdl.download_command("https://youtu.be/x", TMP, "best", content="audio")
         assert ytdl.parse_line("kamug-progress 50 NA 200 1000") == ("progress", 0.25, 1000.0, None, None)
         pl = "https://www.youtube.com/playlist?list=PLabc"
@@ -1339,6 +1358,8 @@ def gui_tests(done):
         d.ed_url.setText("https://example.com/v3")
         d._enter()                                  # zaten sırada: eklenmez
         assert len(d.queue) == 3, len(d.queue)
+        chip = w.titlebar.dl_chip
+        assert chip.isVisibleTo(w.titlebar) and chip.state == "run" and "%" in chip.text, (chip.state, chip.text)
         state["yt_q"] = d
 
     @step(3000, "indirme sırası: hepsi indi, hiçbiri açılmadı, pencere açık")
@@ -1349,11 +1370,54 @@ def gui_tests(done):
         assert names == ["Sira 1.mp4", "Sira 2.mp4", "Sira 3.mp4"], names
         assert w.current.name == state["q_before"] and d.isVisible() and d.btn_open_folder.isVisibleTo(d)
         assert "3" in d.lbl_status.text(), d.lbl_status.text()
+        chip = w.titlebar.dl_chip
+        assert chip.isVisibleTo(w.titlebar) and chip.state == "done", (chip.state, chip.text)
         row = d.rows[d.queue[0]]
         assert row.b_open.isVisibleTo(row) and not row.b_retry.isVisibleTo(row) and row.title.text() == "Sira 1.mp4"
         assert d.btn_clear.isVisibleTo(d) and not d.btn_stop_all.isVisibleTo(d)
         d._queue_clear()
         assert not d.queue and not d.rows and d.lbl_empty.isVisibleTo(d)
+        assert not chip.isVisibleTo(w.titlebar), "sıra temizlenince başlıktaki gösterge gizlenmeli"
+        state["yt_q"] = d
+
+    @step(10, "sayfadaki video: yt-dlp siteyi tanımazsa sayfadan mp4 adresi bulunup indirilir")
+    def _():
+        from kamug import ytdl
+        html = ('<title>Sayfa videosu | Site</title><div data-p="{&quot;s&quot;:[&quot;https:\\/\\/cdn.test\\/v\\/9_720p.mp4'
+                '\\/?tok=1&amp;e=2&quot;,&quot;https://cdn.test/v/9_1080p.mp4/?tok=3&quot;,&quot;https://cdn.test/preview/9.mp4&quot;]}">')
+        title, cands = ytdl.scan_page(html)
+        assert title == "Sayfa videosu" and [c["height"] for c in cands] == [1080, 720], (title, cands)
+        assert ytdl.pick_video(cands, "720") == "https://cdn.test/v/9_720p.mp4/?tok=1&e=2"
+        assert ytdl.unsupported("ERROR: Unsupported URL: https://x") and not ytdl.unsupported("ERROR: 403")
+        assert ytdl.direct_ext("https://a/get_video/1_720p.mp4/?t=1") == "mp4" and ytdl.direct_ext("https://a/x.m3u8") == "mp4"
+        page_stub = os.path.join(TMP, "fake_page.py")
+        with open(page_stub, "w", encoding="utf-8") as f:
+            f.write(f"open('sayfa.dump', 'w', encoding='utf-8').write({html!r})\n")
+        ytdl.page_command = lambda url, cookies="": [sys.executable, page_stub]
+        stub = os.path.join(TMP, "fake_ytdlp.py")
+        seen = state["page_seen"] = []
+
+        def dl(url, folder, q, ff=None, **kw):
+            if "sayfa.test" in url:
+                return [sys.executable, "-c", "print('ERROR: Unsupported URL: ' + 'x'); raise SystemExit(1)"]
+            seen.append((url, kw.get("referer"), kw.get("fmt"), kw.get("name"), kw.get("ext")))
+            return [sys.executable, stub, os.path.join(folder, (kw.get("name") or "x") + ".mp4"), "--imp"]
+        ytdl.download_command = dl
+        d = state["yt_q"]
+        d.cmb_q.setCurrentIndex(d.cmb_q.findData("best"))
+        d.ed_url.setText("https://sayfa.test/videos/bir-video/")
+        d._enter()
+        assert len(d.queue) == 1
+
+    @step(3500, "sayfadaki video indi (en yüksek kalite, sayfa referer, ad sayfa başlığından)")
+    def _():
+        d = state["yt_q"]
+        j = d.queue[0]
+        assert j.state == "done", (j.state, j.out[-300:])
+        assert state["page_seen"] == [("https://cdn.test/v/9_1080p.mp4/?tok=3", "https://sayfa.test/videos/bir-video/",
+                                       "b", "Sayfa videosu", "mp4")], state["page_seen"]
+        assert os.path.basename(j.path) == "Sayfa videosu.mp4" and d.rows[j].title.text() == "Sayfa videosu"
+        d._queue_clear()
         d.close()
         prefs.data["yt_enabled"] = False
         w.apply_personalization()
@@ -1427,7 +1491,10 @@ def gui_tests(done):
         assert p._running("speech_en") is None, "çeviri bitmedi"
         assert p.chip_en.isVisibleTo(p) and p.tab == "speech_en" and p.model.rowCount() == 2
         p.set_tab("speech")
-        w.open_paths([w.current.path], 2500)
+        w.open_paths([w.current.path], 2500)       # video bitmiş olsa da o ana gitmeli
+
+    @step(900, "transkript: --at ile gidilen an")
+    def _():
         assert abs(w.engine.get_time() - 2500) < 1200, w.engine.get_time()
         w.close_transcript()
         assert w.right.currentWidget() is w.sidebar

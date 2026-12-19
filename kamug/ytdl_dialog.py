@@ -25,6 +25,8 @@ PARALLELS = (1, 2, 3)   # sırada aynı anda inen link sayısı seçenekleri
 R = 8                   # pencerede bütün köşe yuvarlaklıkları
 H = 34                  # düğme / kutu yüksekliği
 H_BIG = 42              # link çubuğu ve İndir düğmesi
+RUNNING = ("run", "merge", "retry", "scan")     # scan: yt-dlp siteyi tanımadı, sayfada video aranıyor
+ACTIVE = ("wait",) + RUNNING
 
 
 def _mb(b):
@@ -422,7 +424,7 @@ class _QueueRow(QFrame):
 
     def refresh(self):
         j = self.job
-        active = j.state in ("wait", "run", "merge", "retry")
+        active = j.state in ACTIVE
         name = j.title or (os.path.basename(j.path) if j.path else "") or j.url
         self.title.setText(name)
         self.title.setToolTip(j.url)
@@ -443,6 +445,8 @@ class _QueueRow(QFrame):
             sub = t("yt_state_merge")
         elif st == "retry":
             sub = t("yt_retry_protected")
+        elif st == "scan":
+            sub = t("yt_state_scan")
         elif st == "done":
             sub = t("yt_state_done")
             if j.photo and len(j.paths) > 1:
@@ -460,8 +464,8 @@ class _QueueRow(QFrame):
         self.sub.setText(sub)
         self.info.set_text(err)
         self.info.setVisible(bool(err))
-        self.bar.setVisible(st in ("run", "merge", "retry") and not j.photo)
-        if st == "merge" or (st in ("run", "retry") and not j.frac):
+        self.bar.setVisible(st in RUNNING and not j.photo)
+        if st in ("merge", "scan") or (st in ("run", "retry") and not j.frac):
             self.bar.setRange(0, 0)
         else:
             self.bar.setRange(0, 1000)
@@ -520,6 +524,7 @@ class DownloadDialog(ThemedDialog):
         self.playlist_title = ""
         self.list_mode = False
         self.queue = []                 # indirme sırası (_Job)
+        self._round = 0                 # sıra boşken eklenenler yeni tur: başlıktaki yüzde o turun işleri
         self.rows = {}                  # _Job -> _QueueRow
         self._installing = False
         self._cancel_install = False
@@ -1181,7 +1186,7 @@ class DownloadDialog(ThemedDialog):
             if social.profile_info(url) or ytdl.playlist_only(url):
                 skipped += 1             # profil ızgarada, oynatma listesi listeden seçilerek iner
                 continue
-            if any(j.url == url and j.state in ("wait", "run", "merge", "retry") for j in self.queue):
+            if any(j.url == url and j.state in ACTIVE for j in self.queue):
                 skipped += 1
                 continue
             self._queue_job(url, photo=ytdl.photo_first(url), batch=batch)
@@ -1215,8 +1220,10 @@ class DownloadDialog(ThemedDialog):
         self._queue_tools()
         self._queue_ui()
 
-    def _queue_job(self, url, photo=False, batch=None, folder=None, name=None, title="", index=0, replace=None):
-        """Sıraya bir iş ekler (ya da replace işinin yerine koyar). Ayarlar eklendiği andaki."""
+    def _queue_job(self, url, photo=False, batch=None, folder=None, name=None, title="", index=0, replace=None,
+                   direct=None):
+        """Sıraya bir iş ekler (ya da replace işinin yerine koyar). Ayarlar eklendiği andaki.
+        direct: {"url", "title"} — sayfadan bulunan doğrudan video adresi (sayfa linki referer olur)."""
         from .thumbs import FFMPEG
         folder = folder or self.lbl_folder.text()
         quality, content = self.cmb_q.currentData(), self._content()
@@ -1224,17 +1231,31 @@ class DownloadDialog(ThemedDialog):
         if photo:
             def make(_imp):
                 return ytdl.gallery_command(url, folder, cookies)
+        elif direct:
+            dname = ytdl.safe_name(direct.get("title") or "video", 150).replace("%", "%%")
+            dext = "m4a" if content == "audio" else ytdl.direct_ext(direct["url"])
+
+            def make(_imp):
+                # korumalı site: baştan tarayıcı gibi; tek dosya ("b"), altyazı yok
+                return ytdl.download_command(direct["url"], folder, quality, FFMPEG, subs=False, cookies=cookies,
+                                             impersonate=True, content=content, name=dname, referer=url, fmt="b",
+                                             ext=None if content == "audio" else dext)
         else:
             def make(imp):
                 return ytdl.download_command(url, folder, quality, FFMPEG, subs=subs, cookies=cookies,
                                              impersonate=imp, content=content, name=name)
         j = _Job(self, make, photo=photo, folder=folder, index=index)
         j.url, j.title, j.batch = url, title, batch
+        j.quality, j.direct, j.page_tried = quality, direct, bool(direct)
+        if direct and direct.get("title"):
+            j.title = direct["title"]
         j.changed.connect(self._queue_changed)
         j.done.connect(self._queue_done)
         if batch is not None:
             batch["jobs"].append(j)
+        j.round = self._round
         if replace is not None:
+            j.round = replace.round
             i = self.queue.index(replace)
             self.queue[i] = j
             if batch is not None and replace in batch["jobs"]:
@@ -1246,6 +1267,8 @@ class DownloadDialog(ThemedDialog):
             self.rows[j] = row
             row.refresh()
         else:
+            if not self._queue_active():
+                self._round += 1
             self.queue.append(j)
             row = _QueueRow(self, j)
             self.rows[j] = row
@@ -1277,7 +1300,7 @@ class DownloadDialog(ThemedDialog):
         upd = getattr(self, "_gal_upd", None)
         updating = upd is not None and upd.state() != QProcess.ProcessState.NotRunning
         limit = max(1, int(self.cmb_par.currentData() or 1))
-        running = sum(1 for j in self.queue if j.state in ("run", "merge", "retry"))
+        running = sum(1 for j in self.queue if j.state in RUNNING)
         for j in self.queue:
             if running >= limit:
                 break
@@ -1302,6 +1325,9 @@ class DownloadDialog(ThemedDialog):
     def _queue_done(self, j):
         if j not in self.rows:
             return
+        if j.state == "fail" and not j.photo and not j.page_tried and ytdl.unsupported(j.out):
+            self._page_scan(j)           # site tanınmadı: sayfanın içindeki video adresini ara
+            return
         if j.state == "fail" and not j.photo and ytdl.photo_candidate(j.out):
             # video yok: fotoğraf gönderisi olabilir → aynı satırda gallery-dl ile tekrar
             self._queue_job(j.url, photo=True, batch=j.batch, folder=j.folder, title=j.title, index=j.index,
@@ -1321,8 +1347,60 @@ class DownloadDialog(ThemedDialog):
                     self.accept()        # "İndir ve aç": iş bitti, pencere kapanır (sıra yine durur)
         self._queue_pump()
 
+    def _page_scan(self, j):
+        """Sayfayı yt-dlp ile (tarayıcı gibi) alır, içindeki video adresini bulur, aynı kartta doğrudan indirir."""
+        import shutil
+        import tempfile
+        from .config import DATA_DIR
+        j.page_tried = True
+        j.state = "scan"
+        self.rows[j].refresh()
+        try:
+            base = os.path.join(DATA_DIR, "pages")
+            os.makedirs(base, exist_ok=True)
+            tmp = tempfile.mkdtemp(prefix="page_", dir=base)
+        except OSError as e:
+            j.state, j.out = "fail", str(e)
+            self.rows[j].refresh()
+            self._queue_pump()
+            return
+        p = _process(self)
+        p.setWorkingDirectory(tmp)
+        done = []
+
+        def fin(*_a):
+            if done:
+                return
+            done.append(1)
+            text = ""
+            try:
+                for n in os.listdir(tmp):
+                    if n.endswith(".dump"):
+                        with open(os.path.join(tmp, n), encoding="utf-8", errors="replace") as f:
+                            text += f.read()
+            except OSError:
+                pass
+            shutil.rmtree(tmp, ignore_errors=True)
+            if j not in self.rows or j.state != "scan":
+                return                   # bu arada iptal edildi / kaldırıldı
+            title, cands = ytdl.scan_page(text)
+            vurl = ytdl.pick_video(cands, j.quality)
+            if not vurl:
+                j.state = "fail"
+                j.out += "\nERROR: " + t("yt_page_none")
+                self.rows[j].refresh()
+                self._queue_pump()
+                return
+            self._queue_job(j.url, batch=j.batch, folder=j.folder, title=j.title, index=j.index,
+                            replace=j, direct={"url": vurl, "title": title or j.title})
+            self._queue_pump()
+        p.finished.connect(fin)
+        p.errorOccurred.connect(lambda err: fin() if err == QProcess.ProcessError.FailedToStart else None)
+        cmd = ytdl.page_command(j.url, self.cmb_c.currentData() or "")
+        p.start(cmd[0], cmd[1:])
+
     def _queue_active(self):
-        return any(j.state in ("wait", "run", "merge", "retry") for j in self.queue)
+        return any(j.state in ACTIVE for j in self.queue)
 
     def _queue_ui(self):
         """Başlık sayacı, boş durum, başlık düğmeleri ve alttaki özet."""
@@ -1330,10 +1408,11 @@ class DownloadDialog(ThemedDialog):
         self.lbl_empty.setVisible(n == 0)
         c = {k: 0 for k in ("done", "run", "wait", "fail")}
         for j in self.queue:
-            k = "run" if j.state in ("run", "merge", "retry") else j.state
+            k = "run" if j.state in RUNNING else j.state
             if k in c:
                 c[k] += 1
         self.lbl_qcount.setText(str(n) if n else "")
+        self._report()
         self.btn_stop_all.setVisible(c["run"] + c["wait"] > 0)
         self.btn_clear.setVisible(n - c["run"] - c["wait"] > 0)
         if not n or self._installing:
@@ -1346,6 +1425,18 @@ class DownloadDialog(ThemedDialog):
             txt += f"  ·  {_mb(speed)}/s"
         self._status(txt)
 
+    def _report(self):
+        """Başlık çubuğundaki indirme göstergesi: bu turun toplam yüzdesi (pencere kapalıyken de)."""
+        chip = getattr(getattr(self.win, "titlebar", None), "dl_chip", None)
+        if chip is None:
+            return
+        jobs = [j for j in self.queue if getattr(j, "round", 0) == self._round]
+        live = [j for j in jobs if j.state not in ("fail", "cancel")]
+        frac = sum(1.0 if j.state == "done" else (j.frac or 0.0) for j in live) / len(live) if live else 0.0
+        chip.set_progress(frac, sum(1 for j in jobs if j.state in ACTIVE),
+                          sum(1 for j in jobs if j.state == "done"),
+                          sum(1 for j in jobs if j.state == "fail"), len(jobs), len(self.queue))
+
     def _queue_open(self, j):
         if j.state == "done" and j.path and os.path.exists(j.path):
             self.win.open_paths([j.path])
@@ -1357,6 +1448,15 @@ class DownloadDialog(ThemedDialog):
     def _queue_retry(self, j):
         if j.state not in ("fail", "cancel"):
             return
+        if not self._queue_active():
+            self._round += 1
+        j.round = self._round
+        if j.direct or j.page_tried:
+            nj = self._queue_job(j.url, batch=j.batch, folder=j.folder, title="", index=j.index, replace=j)
+            if nj.batch is not None:
+                nj.batch["opened"] = False
+            self._queue_tools()
+            return
         j.state, j.frac, j.speed, j.got, j.total = "wait", 0.0, None, None, None
         j.impersonate, j.path, j.paths, j.out = False, None, [], ""
         if j.batch is not None:
@@ -1366,7 +1466,7 @@ class DownloadDialog(ThemedDialog):
 
     def _queue_close(self, j):
         """Sürüyorsa / bekliyorsa iptal; bittiyse listeden kaldır."""
-        if j.state in ("wait", "run", "merge", "retry"):
+        if j.state in ACTIVE:
             j.cancel()
             self.rows[j].refresh()
             self._queue_pump()
@@ -1390,7 +1490,7 @@ class DownloadDialog(ThemedDialog):
 
     def _queue_stop_all(self):
         for j in self.queue:
-            if j.state in ("wait", "run", "merge", "retry"):
+            if j.state in ACTIVE:
                 j.cancel()
                 self.rows[j].refresh()
         self._queue_ui()
