@@ -432,7 +432,6 @@ class TitleBar(QWidget):
         from .theme import fluent_style
         from .config import prefs
         fluent = fluent_style()
-        default_tb = not prefs.get("tb_layout")
         for box in (self.left_box, self.right_box):
             while box.count():
                 box.takeAt(0)
@@ -444,19 +443,19 @@ class TitleBar(QWidget):
             w = self._tb_widgets.get(key)
             if w is None:
                 continue
-            # Fluent'te pin ve tercihler (•••) solda, sağ tarafta yalnızca pencere düğmeleri (— □ ×) kalır
-            target_box = self.left_box if (fluent and default_tb and key in ("prefs", "pin")) else box
+            # Fluent'te tüm araç düğmeleri solda; sağ tarafta yalnızca pencere düğmeleri (— □ ×) kalır
+            target_box = self.left_box if (fluent and key in ("prefs", "pin", "download")) else box
             target_box.addWidget(w)
             show = bool(vis) and (key != "pin" or self._pin_allowed)
             if key == "download":                 # yalnızca Linkten indir açıksa
                 show = show and bool(prefs.get("yt_enabled", False))
             if key == "update":                   # yalnızca yeni sürüm varken
                 show = show and self.update_ready
-            # Fluent'te aydınlık/karanlık değiştirici ayarlarda, sağ panel düğmesi yok (klasör simgesi açar)
-            if fluent and default_tb and key in ("theme", "panel"):
+            # Fluent'te aydınlık/karanlık değiştirici ayarlarda, sağ panel düğmesi yok (soldaki klasör simgesi açar)
+            if fluent and key in ("theme", "panel"):
                 show = False
             # Medya açıkken pin ve ••• zaten fluent_bar içinde; tekrar etmesin
-            if fluent and default_tb and self._item_kind is not None and key in ("prefs", "pin"):
+            if fluent and self._item_kind is not None and key in ("prefs", "pin"):
                 show = False
             w.setVisible(show)
         self._update_fluent_bar()

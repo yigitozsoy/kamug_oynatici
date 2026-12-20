@@ -258,10 +258,12 @@ def _engine_versions():
 
 
 class PreferencesDialog(ThemedDialog):
-    PAGES = ["general", "appearance", "personal", "window", "playback", "subtitles", "series", "transcript", "files",
-             "shortcuts", "about"]
-    ICONS = {"general": "settings", "appearance": "palette", "personal": "tune", "window": "pip",
-             "playback": "play", "subtitles": "subtitles", "series": "tv", "transcript": "notes", "files": "folder", "shortcuts": "keyboard", "about": "info"}
+    # 6 sade kategori (eski sayfa anahtarları da uyumlu yönlendirilir)
+    PAGES = ["general", "appearance", "playback", "transcript", "files", "about"]
+    PAGE_ALIAS = {"personal": "appearance", "window": "general", "subtitles": "playback",
+                  "series": "playback", "shortcuts": "files"}
+    ICONS = {"general": "settings", "appearance": "palette", "playback": "play",
+             "transcript": "notes", "files": "folder", "about": "info"}
 
     def __init__(self, win, page=None):
         super().__init__(win, t("preferences"))
@@ -288,10 +290,9 @@ class PreferencesDialog(ThemedDialog):
         rcol.setSpacing(0)
         rcol.addWidget(self.stack, 1)
         body.addLayout(rcol, 1)
-        builders = {"general": self._page_general, "appearance": self._page_appearance,
-                    "personal": self._page_personal, "window": self._page_window,
-                    "playback": self._page_playback, "subtitles": self._page_subtitles, "series": self._page_series,
-                    "transcript": self._page_transcript, "files": self._page_files, "shortcuts": self._page_shortcuts, "about": self._page_about}
+        builders = {"general": self._page_general_full, "appearance": self._page_appearance_full,
+                    "playback": self._page_playback_full, "transcript": self._page_transcript,
+                    "files": self._page_files_full, "about": self._page_about}
         from . import icons
         from .theme import color
         for key in self.PAGES:
@@ -305,7 +306,8 @@ class PreferencesDialog(ThemedDialog):
         self._builders = [builders[k] for k in self.PAGES]
         self._built = set()
         self.nav.currentRowChanged.connect(self._show_page)
-        self.nav.setCurrentRow(self.PAGES.index(page) if page in self.PAGES else 0)
+        target_page = self.PAGE_ALIAS.get(page, page)
+        self.nav.setCurrentRow(self.PAGES.index(target_page) if target_page in self.PAGES else 0)
 
         btns = QHBoxLayout()
         btns.setContentsMargins(20, 8, 22, 14)
@@ -385,6 +387,24 @@ class PreferencesDialog(ThemedDialog):
 
     def _personal_changed(self, *_):
         self.win.apply_personalization()
+
+    # ---------------------------------------------------------------- birleştirilmiş sade sayfalar
+    def _page_general_full(self, lay):
+        self._page_general(lay)
+        self._page_window(lay)
+
+    def _page_appearance_full(self, lay):
+        self._page_appearance(lay)
+        self._page_personal(lay)
+
+    def _page_playback_full(self, lay):
+        self._page_playback(lay)
+        self._page_subtitles(lay)
+        self._page_series(lay)
+
+    def _page_files_full(self, lay):
+        self._page_files(lay)
+        self._page_shortcuts(lay)
 
     # ---------------------------------------------------------------- sayfalar
     def _page_general(self, lay):
