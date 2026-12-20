@@ -18,13 +18,18 @@ from . import thumbs
 
 
 def _row(label, control, desc=""):
+    from .theme import fluent_style
+    fluent = fluent_style()
     w = QWidget()
+    if fluent:
+        w.setObjectName("PrefRowCard")
+        w.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
     lay = QHBoxLayout(w)
-    lay.setContentsMargins(0, 6, 0, 6)
+    lay.setContentsMargins(*((16, 12, 16, 12) if fluent else (0, 6, 0, 6)))
     col = QVBoxLayout()
-    col.setSpacing(1)
+    col.setSpacing(2 if fluent else 1)
     lbl = QLabel(label)
-    lbl.setStyleSheet("font-size: 14px;")
+    lbl.setStyleSheet("font-size: 13px; font-weight: 500;" if fluent else "font-size: 14px;")
     col.addWidget(lbl)
     if desc:
         d = QLabel(desc)
@@ -43,12 +48,14 @@ def _row(label, control, desc=""):
 
 
 def _subsection(title, desc=""):
+    from .theme import fluent_style
+    fluent = fluent_style()
     w = QWidget()
     v = QVBoxLayout(w)
-    v.setContentsMargins(0, 18, 0, 6)
+    v.setContentsMargins(2 if fluent else 0, 14 if fluent else 18, 0, 4 if fluent else 6)
     v.setSpacing(2)
     a = QLabel(title)
-    a.setStyleSheet("font-size: 14px; font-weight: 700;")
+    a.setStyleSheet("font-size: 13px; font-weight: 600;" if fluent else "font-size: 14px; font-weight: 700;")
     v.addWidget(a)
     if desc:
         b = QLabel(desc)
@@ -59,9 +66,10 @@ def _subsection(title, desc=""):
 
 
 def _section(title):
+    from .theme import fluent_style
     lbl = QLabel(title)
-    lbl.setObjectName("SectionTitle")
-    lbl.setContentsMargins(0, 14, 0, 2)
+    lbl.setObjectName("PrefPageTitle" if fluent_style() else "SectionTitle")
+    lbl.setContentsMargins(2 if fluent_style() else 0, 4 if fluent_style() else 14, 0, 10 if fluent_style() else 2)
     return lbl
 
 
@@ -178,6 +186,33 @@ TILE_COLORS = {"general": "#8e8e93", "appearance": "#0a84ff", "personal": "#30b0
                "files": "#1e90ff", "shortcuts": "#8e8e93", "about": "#636366"}
 
 
+def _fluent_prefs_qss():
+    from .theme import pal, current_name, accent
+    c = pal()
+    dark = current_name() == "dark"
+    stroke = "rgba(255,255,255,0.06)" if dark else "rgba(0,0,0,0.06)"
+    card = "#2b2b2b" if dark else "#ffffff"
+    return f"""
+QListWidget#PrefNav {{ background: transparent; border: none; font-size: 13px; padding: 6px 0px; }}
+QListWidget#PrefNav::item {{
+    padding: 8px 12px; border-radius: 6px; margin: 1px 10px; color: {c['text2']};
+    border-left: 3px solid transparent;
+}}
+QListWidget#PrefNav::item:hover {{ background: {c['hover']}; color: {c['text']}; }}
+QListWidget#PrefNav::item:selected, QListWidget#PrefNav::item:selected:!active {{
+    background: {c['selected']}; color: {c['text']}; font-weight: 600;
+    border-left: 3px solid {accent()};
+}}
+QWidget#PrefRowCard {{
+    background: {card}; border: 1px solid {stroke}; border-radius: 6px;
+}}
+QLabel#PrefPageTitle {{ font-size: 20px; font-weight: 600; color: {c['text']}; }}
+QListWidget#LayoutEditor {{
+    background: {card}; border: 1px solid {stroke}; border-radius: 6px; padding: 4px; outline: none;
+}}
+"""
+
+
 def _mac_prefs_qss():
     from .theme import side_bg, pal
     c = pal()
@@ -232,23 +267,24 @@ class PreferencesDialog(ThemedDialog):
         super().__init__(win, t("preferences"))
         self.win = win
         self.resize(900, 660)
-        from .theme import mac_style
+        from .theme import mac_style, fluent_style
         mac = mac_style()
-        self.setStyleSheet(PREFS_QSS + (_mac_prefs_qss() if mac else ""))
+        fluent = fluent_style()
+        self.setStyleSheet(PREFS_QSS + (_fluent_prefs_qss() if fluent else _mac_prefs_qss() if mac else ""))
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         body = QHBoxLayout()
-        body.setContentsMargins(*((0, 0, 0, 0) if mac else (8, 10, 0, 0)))
-        body.setSpacing(6)
+        body.setContentsMargins(*((6, 8, 6, 0) if fluent else ((0, 0, 0, 0) if mac else (8, 10, 0, 0))))
+        body.setSpacing(4 if fluent else 6)
         outer.addLayout(body, 1)
         self.nav = QListWidget()
         self.nav.setObjectName("PrefNav")
         self.nav.setFixedWidth(220)
-        self.nav.setIconSize(QSize(22, 22) if mac else QSize(20, 20))
+        self.nav.setIconSize(QSize(18, 18) if fluent else (QSize(22, 22) if mac else QSize(20, 20)))
         self.stack = QStackedWidget()
         body.addWidget(self.nav)
-        rcol = QVBoxLayout()           # Mac: Kapat düğmesi sağ sütunda, kenar çubuğu tam boy
+        rcol = QVBoxLayout()           # Mac/Fluent: Kapat düğmesi sağ sütunda
         rcol.setSpacing(0)
         rcol.addWidget(self.stack, 1)
         body.addLayout(rcol, 1)
@@ -259,7 +295,8 @@ class PreferencesDialog(ThemedDialog):
         from . import icons
         from .theme import color
         for key in self.PAGES:
-            ic = icons.tile_icon(self.ICONS[key], TILE_COLORS[key], 22) if mac else                 icons.icon(self.ICONS[key], color("text"), 20)
+            ic = icons.tile_icon(self.ICONS[key], TILE_COLORS[key], 22) if mac else \
+                icons.icon(self.ICONS[key], color("text"), 18 if fluent else 20)
             it = QListWidgetItem(ic, "  " + t("cat_" + key))
             self.nav.addItem(it)
             self.stack.addWidget(QWidget())     # sayfa ilk açılışında kurulur (pencere hızlı açılsın)
@@ -271,13 +308,13 @@ class PreferencesDialog(ThemedDialog):
         self.nav.setCurrentRow(self.PAGES.index(page) if page in self.PAGES else 0)
 
         btns = QHBoxLayout()
-        btns.setContentsMargins(20, 10, 20, 14)
+        btns.setContentsMargins(20, 8, 22, 14)
         btns.addStretch(1)
         ok = QPushButton(t("close"))
-        ok.setObjectName("Primary")
+        ok.setObjectName("Pill" if fluent else "Primary")
         ok.clicked.connect(self.accept)
         btns.addWidget(ok)
-        (rcol if mac else outer).addLayout(btns)
+        (rcol if (mac or fluent) else outer).addLayout(btns)
 
     def _show_page(self, i):
         if 0 <= i < len(self._builders) and i not in self._built:
@@ -309,9 +346,11 @@ class PreferencesDialog(ThemedDialog):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         body = QWidget()
         scroll.setWidget(body)
+        from .theme import fluent_style
+        fluent = fluent_style()
         lay = QVBoxLayout(body)
-        lay.setContentsMargins(22, 4, 26, 20)
-        lay.setSpacing(0)
+        lay.setContentsMargins(*((18, 6, 22, 20) if fluent else (22, 4, 26, 20)))
+        lay.setSpacing(5 if fluent else 0)
         builder(lay)
         lay.addStretch(1)
         return scroll
@@ -421,12 +460,12 @@ class PreferencesDialog(ThemedDialog):
         lay.addWidget(_row(t("theme"), self.cmb_theme, t("theme_variants_desc")))
         lay.addWidget(_row(t("accent_color"), self._accent_swatches(), t("accent_desc")))
         self.cmb_style = QComboBox()
-        for k in ("youtube", "mac", "fluent"):
+        for k in ("fluent", "youtube", "mac"):
             self.cmb_style.addItem(t("ui_style_" + k), k)
-        self.cmb_style.setCurrentIndex(max(0, self.cmb_style.findData(prefs.get("ui_style", "youtube"))))
+        self.cmb_style.setCurrentIndex(max(0, self.cmb_style.findData(prefs.get("ui_style", "fluent"))))
         self.cmb_style.currentIndexChanged.connect(self._ui_style)
         lay.addWidget(_row(t("ui_style"), self.cmb_style, t("ui_style_desc")))
-        mac_now = prefs.get("ui_style", "youtube") == "mac"
+        mac_now = prefs.get("ui_style", "fluent") == "mac"
         self.cmb_wb = QComboBox()
         for k in ("windows", "mac"):
             self.cmb_wb.addItem(t("wb_" + k), k)
@@ -912,8 +951,21 @@ class PreferencesDialog(ThemedDialog):
             self.lbl_update.hide()
         return w
 
+    def _refresh_dialog_style(self):
+        from .theme import mac_style, fluent_style, color
+        from . import icons
+        mac, fluent = mac_style(), fluent_style()
+        self.setStyleSheet(PREFS_QSS + (_fluent_prefs_qss() if fluent else _mac_prefs_qss() if mac else ""))
+        for idx, key in enumerate(self.PAGES):
+            it = self.nav.item(idx)
+            if it:
+                ic = icons.tile_icon(self.ICONS[key], TILE_COLORS[key], 22) if mac else \
+                    icons.icon(self.ICONS[key], color("text"), 18 if fluent else 20)
+                it.setIcon(ic)
+
     def _theme(self, i):
         theme.apply(self.cmb_theme.itemData(i))
+        self._refresh_dialog_style()
         if self.win.current:
             self.win.info.set_details(self.win.current)
 
@@ -921,6 +973,7 @@ class PreferencesDialog(ThemedDialog):
         prefs.set("ui_style", self.cmb_style.itemData(i))
         self.cmb_wb.setEnabled(self.cmb_style.itemData(i) == "mac")
         theme.apply()
+        self._refresh_dialog_style()
         self.win._apply_layout()
 
     def _lang(self, i):

@@ -128,8 +128,8 @@ VARIANTS = {
         "bg": "#0d1117", "bg2": "#111723", "surface": "#1f2733", "surface_hover": "#2d3846", "card": "#161d29",
         "input_bg": "#0b0f16", "input_border": "#2a3442", "text2": "#9aa6b4"}),
     "mica": ("Mica koyu", "Mica dark", "dark", {
-        "bg": "#202020", "bg2": "#1c1c1c", "surface": "#2d2d2d", "surface_hover": "#383838", "card": "#2c2c2c",
-        "text": "#ffffff", "text2": "#c5c5c5", "text3": "#8b8b8b", "divider": "rgba(255,255,255,0.08)",
+        "bg": "#202020", "bg2": "#202020", "surface": "#2b2b2b", "surface_hover": "#363636", "card": "#2b2b2b",
+        "text": "#f3f3f3", "text2": "#a8a8a8", "text3": "#7c7c7c", "divider": "rgba(255,255,255,0.07)",
         "input_bg": "#1d1d1d", "input_border": "#3a3a3a", "selected": "rgba(255,255,255,0.09)",
         "hover": "rgba(255,255,255,0.06)", "pressed": "rgba(255,255,255,0.04)"}),
     "mocha": ("Sıcak koyu", "Mocha", "dark", {
@@ -139,10 +139,10 @@ VARIANTS = {
     "light_gray": ("Açık gri", "Light gray", "light", {
         "bg": "#f1f1f3", "bg2": "#e9e9ec", "surface": "#e2e2e6", "surface_hover": "#d5d5da", "card": "#fafafa"}),
     "mica_light": ("Mica açık", "Mica light", "light", {
-        "bg": "#f3f3f3", "bg2": "#eeeeee", "surface": "#fbfbfb", "surface_hover": "#f5f5f5", "card": "#fbfbfb",
-        "text": "#1b1b1b", "text2": "#5d5d5d", "text3": "#8a8a8a", "divider": "rgba(0,0,0,0.08)",
-        "input_bg": "#ffffff", "input_border": "#e1e1e1", "hover": "rgba(0,0,0,0.04)",
-        "pressed": "rgba(0,0,0,0.025)", "selected": "rgba(0,0,0,0.055)"}),
+        "bg": "#f3f3f3", "bg2": "#f3f3f3", "surface": "#fbfbfb", "surface_hover": "#eaeaea", "card": "#fbfbfb",
+        "text": "#1b1b1b", "text2": "#5d5d5d", "text3": "#8a8a8a", "divider": "rgba(0,0,0,0.07)",
+        "input_bg": "#ffffff", "input_border": "#e1e1e1", "hover": "rgba(0,0,0,0.045)",
+        "pressed": "rgba(0,0,0,0.025)", "selected": "rgba(0,0,0,0.06)"}),
     "cream": ("Krem", "Cream", "light", {
         "bg": "#faf6ef", "bg2": "#f3eee4", "surface": "#ece5d8", "surface_hover": "#e0d7c6", "card": "#fffdf8",
         "input_bg": "#fffdf8", "text2": "#6b6258"}),
@@ -151,13 +151,13 @@ VARIANTS = {
     "mint": ("Nane", "Mint", "light", {
         "bg": "#f2f8f4", "bg2": "#e7f2eb", "surface": "#dcebe2", "surface_hover": "#cde0d4", "text2": "#56695e"}),
 }
-_LEGACY = {"dark": "amoled", "light": "white"}
+_LEGACY = {"dark": "mica", "light": "mica_light"}
 
 
 def current_variant() -> str:
-    v = prefs.get("theme", "amoled")
+    v = prefs.get("theme", "mica")
     v = _LEGACY.get(v, v)
-    return v if v in VARIANTS else "amoled"
+    return v if v in VARIANTS else "mica"
 
 
 def current_name() -> str:
@@ -186,10 +186,10 @@ def color(role: str) -> str:
 
 
 def media_bg() -> str:
-    """Görsel / 3D görüntüleyicinin zemini: koyu temalarda video gibi siyah (türden türe geçince zemin bir gri
-    bir siyah olmasın), açık temalarda temanın ikinci zemini."""
+    """Görsel / 3D görüntüleyicinin zemini: Fluent stilde pencereyle çizgisiz tek parça zemin,
+    diğer koyu temalarda video gibi siyah, açık temalarda temanın ikinci zemini."""
     if fluent_style():
-        return color("bg2")         # Fotoğraflar uygulaması gibi: görsel pencerenin kendi zemininde
+        return color("bg")          # Fotoğraflar uygulaması gibi: pencereyle birebir aynı zemin, çizgisiz
     return "#000000" if is_dark() else color("bg2")
 
 
@@ -230,18 +230,18 @@ def tinted_logo(height: int, dpr: float = 1.0):
 
 
 def mac_style() -> bool:
-    """Mac görünümü (Tercihler › Görünüm › Arayüz stili; varsayılan YouTube)."""
-    return prefs.get("ui_style", "youtube") == "mac"
+    """Mac görünümü (Tercihler › Görünüm › Arayüz stili)."""
+    return prefs.get("ui_style", "fluent") == "mac"
 
 
 def fluent_style() -> bool:
-    """Windows 11 görünümü (Microsoft Fotoğraflar / Medya Oynatıcısı gibi)."""
-    return prefs.get("ui_style", "youtube") == "fluent"
+    """Windows 11 görünümü (Microsoft Fotoğraflar / Medya Oynatıcısı gibi; varsayılan)."""
+    return prefs.get("ui_style", "fluent") == "fluent"
 
 
 def compact_style() -> bool:
     """Mac ve Windows 11 görünümlerinin ortak düzeni: ince üst çubuk, kenara yaslı yan panel, durum çubuğu."""
-    return prefs.get("ui_style", "youtube") in ("mac", "fluent")
+    return prefs.get("ui_style", "fluent") in ("mac", "fluent")
 
 
 def _shade(hex_color, amount):
@@ -310,17 +310,71 @@ QTabBar::tab:selected {{ background: {c['surface']}; border: none; }}
 
 
 def fluent_stylesheet(c) -> str:
-    """Windows 11 (Fluent): 4 px köşeler, dolgusuz komut düğmeleri, ince çizgiler, kartlar bir ton açık."""
+    """Windows 11 (Fluent): 4 px köşeler, çizgisiz tek parça zemin, dolgusuz minimal komut düğmeleri."""
     dark = current_name() == "dark"
     side = side_bg()
-    stroke = "rgba(255,255,255,0.07)" if dark else "rgba(0,0,0,0.06)"
-    ctrl = "rgba(255,255,255,0.06)" if dark else "rgba(255,255,255,0.7)"
-    ctrl_hover = "rgba(255,255,255,0.09)" if dark else "rgba(249,249,249,0.5)"
-    ctrl_border = "rgba(255,255,255,0.09)" if dark else "rgba(0,0,0,0.07)"
+    stroke = "rgba(255,255,255,0.06)" if dark else "rgba(0,0,0,0.06)"
+    ctrl = "rgba(255,255,255,0.055)" if dark else "rgba(255,255,255,0.72)"
+    ctrl_hover = "rgba(255,255,255,0.095)" if dark else "rgba(249,249,249,0.55)"
+    ctrl_border = "rgba(255,255,255,0.08)" if dark else "rgba(0,0,0,0.08)"
     return f"""
 * {{ font-size: 12px; }}
-#TitleBar {{ background: {c['bg']}; }}
+#TitleBar {{ background: {c['bg']}; border: none; }}
 #Wordmark {{ font-size: 13px; font-weight: 600; letter-spacing: 0px; }}
+#TitleFilename {{ font-size: 12px; font-weight: 400; color: {c['text']}; background: transparent; }}
+QPushButton#FluentEditBtn {{
+    background: {ctrl}; color: {c['text']}; border: 1px solid {ctrl_border};
+    border-radius: 4px; padding: 0px 10px; height: 28px; font-size: 12px; font-weight: 400;
+}}
+QPushButton#FluentEditBtn:hover {{ background: {ctrl_hover}; }}
+QPushButton#FluentEditBtn:pressed {{ background: {c['pressed']}; }}
+QPushButton#FluentSaveBtn {{
+    background: {ctrl}; color: {c['text']}; border: 1px solid {ctrl_border};
+    border-radius: 5px; padding: 0px 12px; height: 30px; font-size: 12px; font-weight: 500;
+}}
+QPushButton#FluentSaveBtn:hover {{ background: {ctrl_hover}; }}
+QPushButton#FluentSaveBtn:pressed {{ background: {c['pressed']}; }}
+QPushButton#FluentSaveBtn:disabled {{ color: {c['text3']}; }}
+QPushButton#FluentRevertBtn {{
+    background: transparent; color: {c['text2']}; border: none;
+    border-radius: 4px; padding: 0px 10px; height: 30px; font-size: 12px;
+}}
+QPushButton#FluentRevertBtn:hover {{ background: {c['hover']}; color: {c['text']}; }}
+QPushButton#FluentRevertBtn:disabled {{ color: {c['text3']}; background: transparent; }}
+#EditCard {{
+    background: {'#272727' if dark else '#fafafa'};
+    border: 1px solid {stroke};
+    border-radius: 10px;
+}}
+#ToolCard {{
+    background: {'#2e2e2e' if dark else '#ffffff'};
+    border: 1px solid {stroke};
+    border-radius: 8px;
+}}
+QPushButton#ToolCardHead {{
+    background: transparent; color: {c['text']}; border: none;
+    border-radius: 6px; padding: 8px 10px; font-size: 12px; font-weight: 500; text-align: left;
+}}
+QPushButton#ToolCardHead:hover {{ background: {c['hover']}; }}
+QPushButton#FilterTile {{
+    background: transparent; color: {c['text2']}; border: none; border-radius: 6px; padding: 4px;
+}}
+QPushButton#FilterTile:hover {{ background: {c['hover']}; color: {c['text']}; }}
+QPushButton#FilterTile:checked {{ color: {c['text']}; font-weight: 600; }}
+QPushButton#EditTabBtn {{
+    background: transparent; color: {c['text2']}; border: none;
+    border-radius: 6px; padding: 6px 4px; font-size: 11px; font-weight: 400;
+}}
+QPushButton#EditTabBtn:hover {{ background: {c['hover']}; color: {c['text']}; }}
+QPushButton#EditTabBtn:checked {{ color: {c['text']}; font-weight: 600; background: transparent; }}
+QPushButton#RatioTile {{
+    background: transparent; color: {c['text2']}; border: 1px solid transparent;
+    border-radius: 6px; padding: 6px 2px; font-size: 11px; font-weight: 400;
+}}
+QPushButton#RatioTile:hover {{ background: {c['hover']}; color: {c['text']}; }}
+QPushButton#RatioTile:checked {{
+    background: {ctrl_hover}; color: {c['text']}; border: 1px solid {ctrl_border}; font-weight: 500;
+}}
 QToolButton#IconBtn, QPushButton#IconBtn {{ border-radius: 4px; }}
 QToolButton#IconBtn:pressed, QPushButton#IconBtn:pressed {{ background: {c['pressed']}; }}
 #Sidebar {{ background: {side}; border-left: 1px solid {stroke}; }}
@@ -340,8 +394,20 @@ QPushButton#Chip {{
 }}
 QPushButton#Chip:hover {{ background: {ctrl_hover}; }}
 QPushButton#Chip:checked {{ background: {c['selected']}; color: {c['text']}; font-weight: 600; }}
-#StatusBar {{ background: {c['bg']}; border-top: 1px solid {stroke}; }}
+#StatusBar {{ background: {c['bg']}; border: none; }}
 QLabel#StatusText {{ color: {c['text2']}; font-size: 12px; }}
+QPushButton#StatusZoomBtn {{
+    background: {ctrl}; color: {c['text']}; border: 1px solid {ctrl_border};
+    border-radius: 4px; padding: 0px 8px; height: 26px; font-size: 12px; font-weight: 400;
+}}
+QPushButton#StatusZoomBtn:hover {{ background: {ctrl_hover}; }}
+QPushButton#StatusZoomBtn:pressed {{ background: {c['pressed']}; }}
+QToolButton#StatusIconBtn, QPushButton#StatusIconBtn {{
+    background: transparent; border: none; border-radius: 4px; padding: 0px;
+}}
+QToolButton#StatusIconBtn:hover, QPushButton#StatusIconBtn:hover {{ background: {c['hover']}; }}
+QToolButton#StatusIconBtn:pressed, QPushButton#StatusIconBtn:pressed {{ background: {c['pressed']}; }}
+QToolButton#StatusIconBtn:checked, QPushButton#StatusIconBtn:checked {{ background: {c['selected']}; }}
 #InfoBar QPushButton#Pill {{ background: transparent; border: none; }}
 #InfoBar QPushButton#Pill:hover {{ background: {c['hover']}; }}
 #InfoBar QPushButton#Pill:pressed {{ background: {c['pressed']}; }}
@@ -352,6 +418,10 @@ QPushButton#Pill {{
 QPushButton#Pill:hover {{ background: {ctrl_hover}; }}
 QPushButton#Primary, QPushButton#Accent {{
     border-radius: 4px; padding: 0px 14px; height: 32px; font-size: 12px; font-weight: 600;
+    background: {c['button_bg']}; color: {c['button_fg']};
+}}
+QPushButton#Primary:hover, QPushButton#Accent:hover {{
+    background: {'#d9d9d9' if dark else '#272727'};
 }}
 QPushButton#Flat {{ border-radius: 4px; height: 32px; font-weight: 400; }}
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
@@ -368,8 +438,8 @@ QCheckBox::indicator:checked {{ background: {accent()}; border-color: {accent()}
 QSlider::groove:horizontal {{ height: 4px; background: {c['text3']}; border-radius: 2px; }}
 QSlider::sub-page:horizontal {{ background: {accent()}; border-radius: 2px; }}
 QSlider::handle:horizontal {{
-    background: {accent()}; width: 12px; height: 12px; margin: -6px 0; border-radius: 9px;
-    border: 3px solid {c['card']};
+    background: {accent()}; width: 14px; height: 14px; margin: -5px 0; border-radius: 7px;
+    border: none;
 }}
 QMenu {{ border-radius: 8px; padding: 4px 0px; border: 1px solid {stroke}; }}
 QMenu::item {{ padding: 6px 30px 6px 10px; margin: 0px 4px; border-radius: 4px; font-size: 12px; }}
@@ -550,7 +620,7 @@ class ThemeManager(QObject):
     def apply(self, name: str = None):
         """name: tema çeşidi kimliği ya da "dark"/"light" (o ailenin son seçilen çeşidi)."""
         if name in ("dark", "light"):
-            name = prefs.get(name + "_variant") or ("amoled" if name == "dark" else "white")
+            name = prefs.get(name + "_variant") or ("mica" if name == "dark" else "mica_light")
         if name in VARIANTS:
             prefs.set("theme", name)
             prefs.set(VARIANTS[name][2] + "_variant", name)

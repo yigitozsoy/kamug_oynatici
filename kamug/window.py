@@ -20,7 +20,7 @@ from .library import Library, fmt_time
 from .overlay import PlayerOverlay, EdgeArrow, arrow_rects
 from .popup_menu import MenuPopup
 from .sidebar import Sidebar
-from .theme import theme, current_name, compact_style
+from .theme import theme, current_name, compact_style, fluent_style
 from .titlebar import TitleBar
 from .views import HomeView, AudioView, InfoBar
 from . import vlc_engine
@@ -339,6 +339,10 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         tb.sidebar_clicked.connect(self.toggle_sidebar)
         tb.search_changed.connect(self._on_search)
         tb.home_clicked.connect(self.go_home)
+        tb.media_action.connect(self._on_info_action)
+        tb.edit_action.connect(self._on_edit_action)
+        tb.markup_changed.connect(self._on_markup_changed)
+        tb.markup_clear.connect(self._on_markup_clear)
 
         self.body = QWidget(root)
         self.body_lay = QHBoxLayout(self.body)
@@ -375,7 +379,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.stack.addWidget(self.audio_view)
         self.viewer = ImageViewer()
         self.viewer.set_alpha_bg(lp.get("image_alpha_bg"))
-        self.viewer.zoom_changed.connect(lambda z: self.overlay.set_zoom(z))
+        self.viewer.zoom_changed.connect(self._on_zoom_changed)
         self.viewer.mouse_moved.connect(self._on_image_mouse)
         self.viewer.double_clicked.connect(
             lambda: self._edit_panel is None and lp.get("dblclick_fullscreen") and self.toggle_fullscreen())
@@ -424,6 +428,13 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         # Mac görünümü: pencerenin en altında ince durum çubuğu (Tercihler › Görünüm'den kapatılabilir)
         from .statusbar import StatusBar
         self.statusbar = StatusBar(self, root)
+        self.statusbar.info_clicked.connect(self.show_info)
+        self.statusbar.slideshow_clicked.connect(self.toggle_slideshow)
+        self.statusbar.fit_clicked.connect(self._fit_toggle)
+        self.statusbar.zoom_in_clicked.connect(lambda: self._active_viewer().zoom_by(1.25))
+        self.statusbar.zoom_out_clicked.connect(lambda: self._active_viewer().zoom_by(0.8))
+        self.statusbar.zoom_preset.connect(self._on_zoom_preset)
+        self.statusbar.fullscreen_clicked.connect(self.toggle_fullscreen)
         v.addWidget(self.statusbar)
 
     def _connect_overlay(self):
@@ -485,16 +496,23 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             show_side = not immersive and not self._theater
         self.right.setVisible(show_side)
         has_media = self.current is not None
-        self.info.setVisible(has_media and not self._theater and not immersive and bool(lp.get("show_infobar")))
+        fluent = fluent_style()
+        self.info.setVisible(has_media and not fluent and not self._theater and not immersive
+                             and bool(lp.get("show_infobar")))
         self.titlebar.set_sidebar_checked(show_side)
         self.titlebar.update()
         self.statusbar.setVisible(compact_style() and bool(prefs.get("status_bar", True)) and not immersive
                                   and not self._theater and (has_media or bool(self.lib.folder)))
         self.statusbar.refresh()
+        self.body_lay.setSpacing(0 if fluent else 12)
         if immersive:
             self.body_lay.setContentsMargins(0, 0, 0, 0)
             self.main_lay.setContentsMargins(0, 0, 0, 0)
         elif self._theater:
+            self.body_lay.setContentsMargins(0, 0, 0, 0)
+            self.main_lay.setContentsMargins(0, 0, 0, 0)
+        elif fluent:
+            # Windows 11 (Fotoğraflar): çizgisiz, kenardan kenara tek parça zemin
             self.body_lay.setContentsMargins(0, 0, 0, 0)
             self.main_lay.setContentsMargins(0, 0, 0, 0)
         elif compact_style():
@@ -520,7 +538,6 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         """Seçenekler › Kişiselleştirme değişince tüm arayüzü yeniden düzenler."""
         self.titlebar.apply_personalization()
         self.overlay.apply_personalization()
-        self.home.btn_link.setVisible(bool(prefs.get("yt_enabled", False)))
         self.info.apply_personalization()
         if not prefs.get("transcript_enabled", False) and self._tr_panel is not None \
                 and self.right.currentWidget() is self._tr_panel:
@@ -571,6 +588,11 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         if o.mode == PlayerOverlay.MODE_IMAGE:
             if self._edit_panel is not None and self.right.currentWidget() is self._edit_panel:
                 o.hide()
+                return
+            # Fluent pencere modunda görsel/3D kontrolleri alt çubukta sabit durur; tam ekranda overlay çıkar
+            if fluent_style() and not self.isFullScreen():
+                if o.isVisible():
+                    o.hide()
                 return
             h = 66
             r = QRect(r.left(), r.bottom() - h + 1, r.width(), h)
@@ -884,6 +906,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.setWindowTitle(f"{title} - kamug")
         self.overlay.set_title(title)
         self.info.set_item(item, t("n_items", n=len(self.lib.all_items)))
+        self.titlebar.set_item(item)
         self.statusbar.refresh()
         if prev is None or prev.kind != item.kind or not item.is_playable:
             pass
@@ -1173,6 +1196,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         m.addAction(t("act_info"), self.show_info)
         m.addAction(t("act_reveal"), lambda: self.reveal(self.current))
         m.addAction(t("copy_path"), lambda: QApplication.clipboard().setText(self.current.path))
+        m.addSeparator()
+        m.addAction(t("preferences"), self.show_preferences)
         m.exec(gpos)
 
     # ---------------------------------------------------------------- resim
@@ -1237,14 +1262,28 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
                 self.overlay.show_controls()
             self.sync_overlay()
 
+    def _on_zoom_changed(self, z):
+        self.overlay.set_zoom(z)
+        self.statusbar.set_zoom(z)
+
+    def _on_zoom_preset(self, scale):
+        if self.current is not None and self.current.is_model and self.viewer3d is not None:
+            if scale <= 0:
+                self.viewer3d.reset_view()
+            return
+        if scale <= 0:
+            self.viewer.fit(smooth=True)
+        else:
+            self.viewer.set_zoom(scale, smooth=True)
+
     def _fit_toggle(self):
         if self.current is not None and self.current.is_model and self.viewer3d is not None:
             self.viewer3d.reset_view()
             return
         if self.viewer._fit:
-            self.viewer.actual_size()
+            self.viewer.actual_size(smooth=True)
         else:
-            self.viewer.fit()
+            self.viewer.fit(smooth=True)
 
     def toggle_slideshow(self):
         if self.current is not None and self.current.is_model:
@@ -1257,6 +1296,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         else:
             self._slideshow = True
             self.overlay.set_slideshow(True)
+            self.statusbar.set_slideshow(True)
             self.slide_timer.start(int(prefs.get("slideshow_seconds", 4)) * 1000)
             self.osd(t("slideshow_started", s=prefs.get("slideshow_seconds", 4)))
 
@@ -1264,6 +1304,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self._slideshow = False
         self.slide_timer.stop()
         self.overlay.set_slideshow(False)
+        self.statusbar.set_slideshow(False)
 
     def _slide_next(self):
         if not self._slideshow:
@@ -1579,13 +1620,16 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.overlay.set_skip(False)
         if item is None or not item.is_video:
             self.info.set_series_mode(None)
+            self.titlebar.set_series_mode(None)
             return
         s = ser.series_for(item.path, self._folder_videos(item))
         self._series = s
         if s is None:
             p = ser.parse(item.path)
             self._movie = p if p is not None and p.kind == "movie" else None
-        self.info.set_series_mode("series" if s else ("movie" if self._movie else None))
+        mode = "series" if s else ("movie" if self._movie else None)
+        self.info.set_series_mode(mode)
+        self.titlebar.set_series_mode(mode)
         if s is None:
             return
         if prefs.get("series_subs", True):
@@ -2045,6 +2089,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.current = None
         self.lib.current = None
         self.sidebar.set_current(None)
+        self.titlebar.set_item(None)
         self.home.refresh_recent()
         self.show_page(PAGE_HOME)
         self.setWindowTitle("kamug")
@@ -2189,6 +2234,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             pa.setChecked(self._pinned)
             pa.triggered.connect(self.set_pinned)
         m.addAction(t("exit_fullscreen_tip") if self.isFullScreen() else t("fullscreen_tip"), self.toggle_fullscreen)
+        m.addSeparator()
+        m.addAction(t("preferences"), self.show_preferences)
         m.exec(gpos)
 
     ALPHA_BGS = (("bg_checker", "checker"), ("bg_black", "#000000"), ("bg_white", "#ffffff"),
@@ -2260,6 +2307,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         if prefs.get("pip_enabled", True):
             m.addSeparator()
             m.addAction(t("pip_exit") if self._pip else t("pip_tip"), self.toggle_pip)
+        m.addSeparator()
+        m.addAction(t("preferences"), self.show_preferences)
         m.exec(gpos)
 
     def _item_context(self, item, gpos):
@@ -2287,6 +2336,13 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             self.toggle_transcript()
         elif key == "edit":
             self.edit_current()
+        elif key == "rotate":
+            self._rotate_clicked()
+        elif key == "folder_panel":
+            if not self.lib.folder:
+                self.open_folder_dialog()
+            else:
+                self.toggle_sidebar()
         elif key == "snapshot":
             self.take_snapshot()
         elif key == "subtitle":
@@ -2306,6 +2362,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         elif key == "more":
             if self.current is not None and self.current.is_model:
                 self._model_context(QCursor.pos())
+            elif self.current is not None and self.current.is_image:
+                self._image_context(QCursor.pos())
             else:
                 self._video_context(QCursor.pos())
 
@@ -2541,11 +2599,51 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         panel = ImageEditPanel(self, self.current, self.viewer)
         panel.closed.connect(self._image_editor_closed)
         panel.saved.connect(self._on_image_saved)
+        panel.state_changed.connect(self._sync_edit_titlebar)
         self._edit_panel = panel
         self.right.addWidget(panel)
         self.right.setCurrentWidget(panel)
+        self.titlebar.set_edit_mode(True)
+        self._sync_edit_titlebar()
         self._sync_image_arrows()
         self._apply_layout()
+
+    def _sync_edit_titlebar(self):
+        p = self._edit_panel
+        if p is None:
+            return
+        self.titlebar.set_edit_state(bool(p.history), bool(p.redo_stack), p.dirty(), p.comparing, p._saving)
+
+    def _on_edit_action(self, key):
+        p = self._edit_panel
+        if p is None:
+            return
+        if key == "back":
+            self._close_image_editor()
+        elif key == "compare":
+            p._toggle_compare()
+        elif key == "revert":
+            p.reset()
+        elif key == "undo":
+            p.undo()
+        elif key == "redo":
+            p.redo()
+        elif key == "markup":
+            p.toggle_markup()
+        elif key == "save":
+            p.save_overwrite()
+        elif key == "save_as":
+            p.save_as()
+        elif key == "copy_image":
+            p.copy_image()
+
+    def _on_markup_changed(self, tool, col, size, style):
+        if self._edit_panel is not None:
+            self._edit_panel.set_markup_tool(tool, col, size, style)
+
+    def _on_markup_clear(self):
+        if self._edit_panel is not None:
+            self._edit_panel.clear_markup()
 
     def _close_image_editor(self):
         p = self._edit_panel
@@ -2556,6 +2654,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
     def _image_editor_closed(self):
         p = self._edit_panel
         self._edit_panel = None
+        self.titlebar.set_edit_mode(False)
         if p is not None:
             self.right.setCurrentWidget(self.sidebar)
             self.right.removeWidget(p)

@@ -107,7 +107,36 @@ P = {
     "filter": "M10 18h4v-2h-4v2zM3 6v2h18V6H3zm3 7h12v-2H6v2z",
     "frame_next": "M6 18l8.5-6L6 6v12zm10-12v12h2V6h-2z",
     "menu": "M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z",
-    "hd": "M19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-8 12H9.5v-2h-2v2H6V9h1.5v2.5h2V9H11v6zm2-6h4c.55 0 1 .45 1 1v4c0 .55-.45 1-1 1h-4V9zm1.5 4.5h2v-3h-2v3z",
+    "back": "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z",
+    # Microsoft Fotoğraflar tarzı ince çizgili döndürme (saat yönü + orta nokta) ve çöp kutusu
+    "rotate_fluent": '<g fill="none" stroke="{c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+                     '<path d="M5.5 12a6.5 6.5 0 1 1 6.5 6.5"/><path d="M14.8 15.8L12 18.5l2.8 2.7"/>'
+                     '<circle cx="12" cy="12" r="1.4"/></g>',
+    "delete_fluent": '<g fill="none" stroke="{c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+                     '<path d="M4.5 6.5h15M9.5 6.5V4.8a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.7"/>'
+                     '<path d="M6.5 6.5l.8 12.2a1.5 1.5 0 0 0 1.5 1.3h6.4a1.5 1.5 0 0 0 1.5-1.3l.8-12.2"/>'
+                     '<path d="M10.2 10.2v6M13.8 10.2v6"/></g>',
+    "markup": '<g fill="none" stroke="{c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+              '<path d="M16.5 3.5l4 4L9 19l-5 1 1-5L16.5 3.5z"/>'
+              '<path d="M13 20c2.2 0 3.2-1.8 5.2-1.8 1 0 1.6.5 2.3 1.1"/></g>',
+    "pen_tip": '<g fill="none" stroke="{c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+               '<path d="M7 3l3 10h4l3-10M10 13l2 7 2-7"/></g>',
+    "highlighter": '<g fill="none" stroke="{c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+                   '<path d="M7 3h10v6l-2 4H9l-2-4V3zM9 13l1 7 4-2v-5"/></g>',
+    "eraser": '<g fill="none" stroke="{c}" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">'
+              '<path d="M15.5 4.5l5 5-9.5 9.5H6l-2.5-2.5 12-12zM11 9l5 5M4 19h16"/></g>',
+    "draw_free": '<path fill="none" stroke="{c}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" d="M6 6c6 0 12 1.5 12 3.5S6 12.5 6 14.5 13 18 18 18"/>',
+    "draw_free_arrow": '<g fill="none" stroke="{c}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+                       '<path d="M6 6c6 0 12 1.5 12 3.5S6 12.5 6 14.5 13 18 17 18"/><path d="M14.5 15.5L18 18l-3.5 2.5"/></g>',
+    "draw_free_darrow": '<g fill="none" stroke="{c}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'
+                        '<path d="M7 6c5 0 11 1.5 11 3.5S6 12.5 6 14.5 12 18 17 18"/>'
+                        '<path d="M9.5 3.5L6 6l3.5 2.5M14.5 15.5L18 18l-3.5 2.5"/></g>',
+    "draw_line": '<path fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" d="M5 5l14 14"/>',
+    "draw_arrow": '<g fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+                  '<path d="M19 19L6 6M6 12V6h6"/></g>',
+    "draw_darrow": '<g fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
+                   '<path d="M6 6l12 12M6 11V6h5M18 13v5h-5"/></g>',
+    "hd": "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-8 12H9.5v-2h-2v2H6V9h1.5v2.5h2V9H11v6zm2-6h4c.55 0 1 .45 1 1v4c0 .55-.45 1-1 1h-4V9zm1.5 4.5h2v-3h-2v3z",
 }
 
 _cache = {}

@@ -33,10 +33,8 @@ S = {
                     "Drag a video, song, image or 3D model here, or open a file/folder.\n"
                     "Everything in the folder appears in the list on the right."),
     "recent": ("Son açılanlar", "Recent"),
-    "formats_line": ("MP4 · MKV · AVI · MOV · WebM · MP3 · FLAC · WAV · M4A · OGG · JPG · PNG · WebP · GIF · "
-                     "HEIC · AVIF · JXL · ICO · SVG · PSD · TIFF · STL · OBJ · GLB ve daha fazlası",
-                     "MP4 · MKV · AVI · MOV · WebM · MP3 · FLAC · WAV · M4A · OGG · JPG · PNG · WebP · GIF · "
-                     "HEIC · AVIF · JXL · ICO · SVG · PSD · TIFF · STL · OBJ · GLB and more"),
+    "formats_line": ("Video  ·  Ses  ·  Görsel  ·  3D",
+                     "Video  ·  Audio  ·  Image  ·  3D"),
     # yan panel
     "in_this_folder": ("Bu klasörde", "In this folder"), "n_items": ("{n} medya", "{n} items"),
     "sort_by": ("Sırala", "Sort"), "hide_panel": ("Paneli gizle", "Hide panel"),
@@ -282,6 +280,14 @@ S = {
     "erase_clear": ("Boyamayı temizle", "Clear painting"),
     "erase_apply": ("Sil", "Erase"),
     "erase_empty": ("Önce silinecek yeri boyayın", "Paint the area to erase first"),
+    "markup_tip": ("Çizim / İşaretleme", "Markup"),
+    "markup_pen": ("Kalem", "Pen"),
+    "markup_highlighter": ("Fosforlu kalem", "Highlighter"),
+    "markup_eraser": ("Silgi", "Eraser"),
+    "markup_colors": ("Renkler", "Colors"),
+    "markup_size": ("Kalınlık", "Size"),
+    "markup_style": ("Çizim stili", "Draw style"),
+    "markup_clear_all": ("Tüm çizimleri temizle", "Clear all ink"),
     "erase_working": ("Siliniyor…", "Erasing…"),
     "erase_done": ("Silindi", "Erased"),
     "compare_tip": ("Önce / sonra karşılaştır", "Compare before / after"),

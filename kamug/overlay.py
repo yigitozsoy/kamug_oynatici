@@ -222,6 +222,33 @@ class SeekBar(QWidget):
         cy = self.height() / 2.0
         top = cy - th / 2
         p.setPen(Qt.PenStyle.NoPen)
+        from .theme import fluent_style
+        fluent = fluent_style()
+        if fluent:
+            th = 5.0 if active else 3.5
+            top = cy - th / 2
+            rad = th / 2
+            p.setBrush(QColor(255, 255, 255, 55))
+            p.drawRoundedRect(QRectF(0, top, w, th), rad, rad)
+            ratio = (self.value / self.length) if self.length > 0 else 0.0
+            if self._hover_x >= 0 and not self._drag:
+                p.setBrush(QColor(255, 255, 255, 85))
+                p.drawRoundedRect(QRectF(0, top, self._hover_x, th), rad, rad)
+            a, b = self.ab
+            if a is not None and self.length > 0:
+                xa = a / self.length * w
+                xb = (b / self.length * w) if b is not None else xa + 2
+                p.setBrush(QColor(62, 166, 255, 150))
+                p.drawRoundedRect(QRectF(xa, top - 1, max(2, xb - xa), th + 2), 2, 2)
+            p.setBrush(QColor(accent()))
+            p.drawRoundedRect(QRectF(0, top, ratio * w, th), rad, rad)
+            r = 7.0 if active else 5.5
+            hx = max(r, min(w - r, ratio * w))
+            p.setBrush(QColor(60, 60, 60, 220))
+            p.drawEllipse(QPointF(hx, cy), r + 2, r + 2)
+            p.setBrush(QColor(accent()))
+            p.drawEllipse(QPointF(hx, cy), r, r)
+            return
         p.setBrush(QColor(255, 255, 255, 51))
         p.drawRect(QRectF(0, top, w, th))
         ratio = (self.value / self.length) if self.length > 0 else 0.0
@@ -530,7 +557,8 @@ class PlayerOverlay(QWidget):
         # Alt kontroller
         self.controls = QWidget(self)
         self.controls.setObjectName("OvControls")
-        cl = QVBoxLayout(self.controls)
+        self._ctrl_lay = QVBoxLayout(self.controls)
+        cl = self._ctrl_lay
         cl.setContentsMargins(12, 0, 12, 2)
         cl.setSpacing(0)
         self.seekbar = SeekBar(self.controls)
@@ -626,7 +654,10 @@ class PlayerOverlay(QWidget):
             il.addWidget(w)
         self.rows.addWidget(irow)
 
-        root.addWidget(self.controls)
+        self._ctrl_outer = QHBoxLayout()
+        self._ctrl_outer.setContentsMargins(0, 0, 0, 0)
+        self._ctrl_outer.addWidget(self.controls)
+        root.addLayout(self._ctrl_outer)
 
         # "İntroyu atla" (sağ altta, kontrollerin üstünde; kontroller gizlenince de görünür kalır)
         self.btn_skip = QPushButton("  " + t("intro_skip"), self)
@@ -644,6 +675,8 @@ class PlayerOverlay(QWidget):
         self.controls.setGraphicsEffect(self._opacity_fx)
         self._top_fx = QGraphicsOpacityEffect(self.top)
         self.top.setGraphicsEffect(self._top_fx)
+        from .theme import theme
+        theme.changed.connect(lambda _: (self._sync_fluent_margins(), self.update()))
         self._update_layout_mode()
 
     # ------------------------------------------------------------------ durum
@@ -728,7 +761,22 @@ class PlayerOverlay(QWidget):
         self.btn_pip_restore.setVisible(self.pip)
         self.btn_pip_close.setVisible(False)
         self.lbl_title.setStyleSheet("font-size: %dpx;" % (13 if self.pip else 18))
+        self._sync_fluent_margins()
         self.update()
+
+    def _sync_fluent_margins(self):
+        if not hasattr(self, "_ctrl_outer"):
+            return
+        from .theme import fluent_style
+        if fluent_style() and not self.pip:
+            w = max(1, self.width())
+            pw = min(max(540, int(w * 0.74)), 780)
+            m = max(14, (w - pw) // 2)
+            self._ctrl_outer.setContentsMargins(m, 0, m, 14)
+            self._ctrl_lay.setContentsMargins(14, 6, 14, 6)
+        else:
+            self._ctrl_outer.setContentsMargins(0, 0, 0, 0)
+            self._ctrl_lay.setContentsMargins(12, 0, 12, 2)
 
     def set_pip_allowed(self, allowed):
         self._pip_allowed = allowed
@@ -840,6 +888,7 @@ class PlayerOverlay(QWidget):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._sync_fluent_margins()
         if self.btn_skip.isVisible():
             self._place_skip()
 
@@ -990,14 +1039,14 @@ class PlayerOverlay(QWidget):
         a = self._ctrl_opacity
         from .theme import fluent_style
         if a > 0.01 and self.controls.isVisible() and fluent_style() and not self.pip:
-            # Windows 11 Medya Oynatıcısı gibi: karartma geçişi yerine yüzen, köşeleri yuvarlak koyu kontrol çubuğu
-            cr = QRectF(self.controls.geometry()).adjusted(8, 2, -8, -8)
+            # Windows 11 Fotoğraflar / Medya Oynatıcısı gibi: ortalanmış, yüzen yuvarlak koyu kontrol kapsülü
+            cr = QRectF(self.controls.geometry())
             path = QPainterPath()
-            path.addRoundedRect(cr, 8, 8)
+            path.addRoundedRect(cr, 10, 10)
             p.save()
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.fillPath(path, QColor(28, 28, 28, int(225 * a)))
-            p.setPen(QPen(QColor(255, 255, 255, int(20 * a)), 1))
+            p.fillPath(path, QColor(30, 30, 30, int(236 * a)))
+            p.setPen(QPen(QColor(255, 255, 255, int(22 * a)), 1))
             p.drawPath(path)
             p.restore()
         elif a > 0.01 and self.controls.isVisible():

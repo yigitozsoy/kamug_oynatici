@@ -1829,16 +1829,31 @@ def gui_tests(done):
         settle()
         assert not prefs.get("dev_mode") and not con.is_open()
 
-    @step(10, "Mac görünümü: düğmeler, durum çubuğu, Tercihler; YouTube'a dönüş")
+    @step(10, "Windows 11 (Fluent) varsayılanı, akıcı yakınlaştırma ve Mac/YouTube geçişi")
     def _():
-        from kamug.theme import theme as th, mac_style
+        from kamug.theme import theme as th, mac_style, fluent_style, current_variant, media_bg
         tb = w.titlebar
-        assert not mac_style() and not w.statusbar.isVisible() and not tb.lights.isVisible()
+        # Varsayılan: Windows 11 (Fluent) + Mica koyu (#202020), üstte dosya adı, altta durum/yakınlaştırma çubuğu
+        assert fluent_style() and current_variant() == "mica" and media_bg() == "#202020"
+        assert tb.height() == 48 and tb.lbl_filename.isVisible() and tb.fluent_bar.isVisible()
+        assert w.statusbar.isVisible() and w.statusbar.height() == w.statusbar.FLUENT_HEIGHT
+        assert not w.info.isVisible()
+        # Akıcı yakınlaştırma: hedef ölçeğe yumuşakça yaklaşır
+        w.open_paths([M("image.png")])
+        app.processEvents()
+        s0 = w.viewer.scale()
+        w.viewer.zoom_by(1.5, smooth=True)
+        assert w.viewer._zoom_timer.isActive() or w.viewer.scale() > s0
+        for _ in range(40):
+            w.viewer._zoom_step()
+        assert abs(w.viewer.scale() - s0 * 1.5) < 0.02
+        w.viewer.fit()
+        # Mac görünümü
         prefs.set("ui_style", "mac")
         th.apply()
         w._apply_layout()
         app.processEvents()
-        assert tb.height() == 46 and not tb.lights.isVisible() and tb.btn_close.isVisible()  # varsayılan: Windows düğmeleri
+        assert mac_style() and tb.height() == 46 and not tb.lights.isVisible() and tb.btn_close.isVisible()
         assert w.statusbar.isVisible() and w.statusbar.texts()[1], w.statusbar.texts()
         prefs.set("window_buttons", "mac")
         tb.apply_style()
@@ -1849,12 +1864,19 @@ def gui_tests(done):
         prefs.set("status_bar", False)
         w._apply_layout()
         assert not w.statusbar.isVisible()
+        # YouTube görünümü
         for k, v in (("ui_style", "youtube"), ("window_buttons", "windows"), ("status_bar", True)):
             prefs.set(k, v)
         th.apply()
         w._apply_layout()
         tb.apply_style()
         assert tb.height() == tb.HEIGHT and tb.btn_close.isVisible() and not w.statusbar.isVisible()
+        # Varsayılan Fluent'e geri dön
+        prefs.set("ui_style", "fluent")
+        th.apply()
+        w._apply_layout()
+        tb.apply_style()
+        assert fluent_style() and tb.height() == 48 and w.statusbar.isVisible()
 
     @step(10, "güncelleme: yeni sürüm bulununca başlık çubuğunda düğme, pencere; kaynaktan çalışırken kapalı")
     def _():

@@ -1,4 +1,5 @@
 """Resim görüntüleyici: yakınlaştırma, kaydırma, animasyon (GIF/WebP/APNG) ve kırpma çerçevesi."""
+import math
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QRectF, QPointF
 from PyQt6.QtGui import QPainter, QPixmap, QColor, QPen, QImage, QBrush, QPainterPath
 from PyQt6.QtWidgets import QWidget
@@ -27,6 +28,7 @@ class ImageViewer(QWidget):
     text_selected = pyqtSignal(str)   # yazı modu: sürükleyerek seçilen kelimeler
     text_box_clicked = pyqtSignal(int)  # yazı modu: QR kutusuna tıklandı (kutu sırası)
     brush_changed = pyqtSignal()      # silme fırçası: maske değişti
+    stroke_committed = pyqtSignal(list)  # çizim (Markup): güncellenmiş çizgi listesi
     pixel_hover = pyqtSignal(object)  # imlecin altındaki renk (QColor) ya da None
 
     HANDLE = 9
@@ -73,13 +75,31 @@ class ImageViewer(QWidget):
         self.brush_size = 40         # ekran pikseli (yakınlaştırınca ince fırça)
         self.brush_mask = None
         self._brush_last = None
+        # Çizim (Markup): normalleştirilmiş [0..1] vektör çizgileri
+        self.markup_mode = False
+        self.markup_tool = "pen"
+        self.markup_style = "free"
+        self.markup_color = "#e81123"
+        self.markup_size = 8
+        self.markup_strokes = []
+        self._active_stroke = None
+        self._erasing = False
+        self._erase_dirty = False
         self.anim_timer = QTimer(self)
         self.anim_timer.setSingleShot(True)
         self.anim_timer.timeout.connect(self._next_frame)
+        # Akıcı (smooth) yakınlaştırma animasyonu (~60 fps üstel yumuşatma)
+        self._zoom_target = None
+        self._zoom_anchor = None
+        self._zoom_to_fit = False
+        self._zoom_timer = QTimer(self)
+        self._zoom_timer.setInterval(16)
+        self._zoom_timer.timeout.connect(self._zoom_step)
 
     # ---------------------------------------------------------------- içerik
     def set_frames(self, frames, durations=None, keep_view=False):
         self.anim_timer.stop()
+        self._stop_zoom_anim()
         self._frames = [f for f in frames if f is not None and not f.isNull()]
         self._pix = [None] * len(self._frames)
         self._durations = durations or []
@@ -179,9 +199,12 @@ class ImageViewer(QWidget):
         return QRectF(self.img_to_widget(self.crop.topLeft()), self.img_to_widget(self.crop.bottomRight()))
 
     # ---------------------------------------------------------------- yakınlaştırma
-    def set_zoom(self, s, anchor: QPointF = None):
-        if not self._frames or not self.allow_zoom:
-            return
+    def _stop_zoom_anim(self):
+        self._zoom_timer.stop()
+        self._zoom_target = None
+        self._zoom_to_fit = False
+
+    def _apply_scale(self, s, anchor: QPointF = None):
         s = max(0.02, min(40.0, s))
         old = self.scale()
         if anchor is None:
@@ -190,24 +213,81 @@ class ImageViewer(QWidget):
         rel = anchor - c
         self._fit = False
         self._scale = s
-        f = s / old
+        f = s / max(old, 1e-6)
         newc = anchor - rel * f
         self._pan = QPointF(newc.x() - self.width() / 2, newc.y() - self.height() / 2)
         self._clamp_pan()
         self.update()
         self.zoom_changed.emit(self.zoom_percent())
 
-    def zoom_by(self, factor, anchor=None):
-        self.set_zoom(self.scale() * factor, anchor)
+    def _zoom_step(self):
+        if not self._frames or self._zoom_target is None:
+            self._stop_zoom_anim()
+            return
+        cur = max(self.scale(), 1e-6)
+        tgt = max(self.fit_scale() if self._zoom_to_fit else self._zoom_target, 1e-6)
+        k = 0.28
+        close = abs(tgt - cur) / tgt < 0.0025
+        if close and (not self._zoom_to_fit or self._pan.manhattanLength() < 0.5):
+            if self._zoom_to_fit:
+                self._stop_zoom_anim()
+                self._fit = True
+                self._pan = QPointF(0, 0)
+                self.update()
+                self.zoom_changed.emit(self.zoom_percent())
+            else:
+                anchor = self._zoom_anchor
+                self._stop_zoom_anim()
+                self._apply_scale(tgt, anchor)
+            return
+        s = math.exp(math.log(cur) + (math.log(tgt) - math.log(cur)) * k)
+        if self._zoom_to_fit:
+            self._fit = False
+            self._scale = s
+            self._pan = QPointF(self._pan.x() * (1.0 - k), self._pan.y() * (1.0 - k))
+            self.update()
+            self.zoom_changed.emit(self.zoom_percent())
+        else:
+            self._apply_scale(s, self._zoom_anchor)
 
-    def fit(self):
-        self._fit = True
-        self._pan = QPointF(0, 0)
-        self.update()
-        self.zoom_changed.emit(self.zoom_percent())
+    def set_zoom(self, s, anchor: QPointF = None, smooth: bool = False):
+        if not self._frames or not self.allow_zoom:
+            return
+        s = max(0.02, min(40.0, s))
+        if not smooth:
+            self._stop_zoom_anim()
+            self._apply_scale(s, anchor)
+            return
+        self._zoom_to_fit = False
+        self._zoom_target = s
+        self._zoom_anchor = anchor if anchor is not None else QPointF(self.width() / 2, self.height() / 2)
+        if not self._zoom_timer.isActive():
+            self._zoom_timer.start()
+        self._zoom_step()
 
-    def actual_size(self):
-        self.set_zoom(1.0)
+    def zoom_by(self, factor, anchor=None, smooth: bool = True):
+        if not self._frames or not self.allow_zoom:
+            return
+        base = self._zoom_target if (smooth and self._zoom_target is not None and not self._zoom_to_fit) else self.scale()
+        self.set_zoom(base * factor, anchor, smooth=smooth)
+
+    def fit(self, smooth: bool = False):
+        if not smooth or not self._frames:
+            self._stop_zoom_anim()
+            self._fit = True
+            self._pan = QPointF(0, 0)
+            self.update()
+            self.zoom_changed.emit(self.zoom_percent())
+            return
+        self._zoom_to_fit = True
+        self._zoom_target = self.fit_scale()
+        self._zoom_anchor = QPointF(self.width() / 2, self.height() / 2)
+        if not self._zoom_timer.isActive():
+            self._zoom_timer.start()
+        self._zoom_step()
+
+    def actual_size(self, smooth: bool = False):
+        self.set_zoom(1.0, smooth=smooth)
 
     def rotate_view(self, deg):
         self._rot = (self._rot + deg) % 360
@@ -226,6 +306,7 @@ class ImageViewer(QWidget):
 
     # ---------------------------------------------------------------- kırpma
     def set_crop_mode(self, on, ratio=None):
+        self._stop_zoom_anim()
         self.crop_mode = on
         self.crop_ratio = ratio
         if on:
@@ -317,7 +398,8 @@ class ImageViewer(QWidget):
         if not self.allow_zoom:
             return
         if d:
-            self.zoom_by(1.18 if d > 0 else 1 / 1.18, e.position())
+            # Fare tekerleği (120) ve hassas dokunmatik yüzey (küçük adımlar) için orantılı akıcı yakınlaştırma
+            self.zoom_by(1.20 ** (d / 120.0), e.position(), smooth=True)
         e.accept()
 
     def start_pick(self):
@@ -340,6 +422,21 @@ class ImageViewer(QWidget):
                 self._crop_drag = (k, self.widget_to_img(pos), QRectF(self.crop))
             return
         if e.button() == Qt.MouseButton.LeftButton:
+            if self.markup_mode:
+                nx, ny = self._widget_to_norm(pos)
+                if self.markup_tool == "eraser":
+                    self._erasing = True
+                    self._erase_dirty = self._erase_stroke_at(nx, ny)
+                else:
+                    self._active_stroke = {
+                        "tool": self.markup_tool,
+                        "style": self.markup_style,
+                        "color": self.markup_color,
+                        "size": self.markup_size,
+                        "pts": [(nx, ny)],
+                    }
+                    self.update()
+                return
             if self.brush_mode:
                 self._brush_last = self.widget_to_img(pos)
                 self._brush_paint(self._brush_last, self._brush_last)
@@ -357,6 +454,7 @@ class ImageViewer(QWidget):
                 self.update()
                 return
         if e.button() in (Qt.MouseButton.LeftButton, Qt.MouseButton.MiddleButton):
+            self._stop_zoom_anim()
             self._drag = (pos, QPointF(self._pan))
             if not self._fit:
                 self.setCursor(Qt.CursorShape.ClosedHandCursor)
@@ -369,6 +467,26 @@ class ImageViewer(QWidget):
             self.update()
         if self.receivers(self.pixel_hover):
             self.pixel_hover.emit(self.color_at(pos))
+        if self.markup_mode:
+            if self._active_stroke is not None:
+                nx, ny = self._widget_to_norm(pos)
+                pts = self._active_stroke["pts"]
+                if self._active_stroke["style"] in ("line", "arrow", "darrow"):
+                    if len(pts) == 1:
+                        pts.append((nx, ny))
+                    else:
+                        pts[-1] = (nx, ny)
+                else:
+                    lx, ly = pts[-1]
+                    if (nx - lx) ** 2 + (ny - ly) ** 2 > 1e-6:
+                        pts.append((nx, ny))
+                self.update()
+            elif self._erasing:
+                nx, ny = self._widget_to_norm(pos)
+                if self._erase_stroke_at(nx, ny):
+                    self._erase_dirty = True
+            self.setCursor(Qt.CursorShape.CrossCursor)
+            return
         if self.brush_mode:
             if self._brush_last is not None:
                 pt = self.widget_to_img(pos)
@@ -426,6 +544,19 @@ class ImageViewer(QWidget):
         self._drag = None
         self._crop_drag = None
         self._compare_drag = False
+        if self._active_stroke is not None:
+            st = self._active_stroke
+            self._active_stroke = None
+            self.markup_strokes = list(self.markup_strokes) + [st]
+            self.update()
+            self.stroke_committed.emit(list(self.markup_strokes))
+            return
+        if self._erasing:
+            self._erasing = False
+            if self._erase_dirty:
+                self._erase_dirty = False
+                self.stroke_committed.emit(list(self.markup_strokes))
+            return
         if self._brush_last is not None:
             self._brush_last = None
             self.brush_changed.emit()
@@ -450,6 +581,7 @@ class ImageViewer(QWidget):
         self.double_clicked.emit()
 
     def resizeEvent(self, e):
+        self._stop_zoom_anim()
         self._clamp_pan()
         super().resizeEvent(e)
         if self._fit:
@@ -458,7 +590,8 @@ class ImageViewer(QWidget):
     # ---------------------------------------------------------------- çizim
     def paintEvent(self, e):
         p = QPainter(self)
-        bg = QColor(self.bg_override) if self.bg_override else QColor(media_bg() if not self.crop_mode else "#0b0b0b")
+        from .theme import fluent_style
+        bg = QColor(self.bg_override) if self.bg_override else QColor(media_bg() if (not self.crop_mode or fluent_style()) else "#0b0b0b")
         p.fillRect(self.rect(), bg)
         pm = self._pixmap()
         if pm is None:
@@ -480,6 +613,10 @@ class ImageViewer(QWidget):
         smooth = s < 1.999
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, smooth)
         p.drawPixmap(target, pm, QRectF(pm.rect()))
+        if self.markup_strokes or self._active_stroke is not None:
+            from .markup import paint_strokes
+            all_st = self.markup_strokes + ([self._active_stroke] if self._active_stroke is not None else [])
+            paint_strokes(p, all_st, target)
         if self.compare_img is not None:
             self._paint_compare(p, target, smooth)
         p.restore()
@@ -655,6 +792,43 @@ class ImageViewer(QWidget):
         p.setPen(QPen(QColor(255, 255, 255, 235), 2))
         p.drawEllipse(dst)
 
+    # Çizim (Markup)
+    def set_markup_mode(self, on: bool):
+        self.markup_mode = bool(on)
+        self._active_stroke = None
+        self._erasing = False
+        self._erase_dirty = False
+        if self.markup_mode:
+            self.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.unsetCursor()
+        self.update()
+
+    def set_markup_tool(self, tool: str, col: str, size: int, style: str):
+        self.markup_tool = tool
+        self.markup_color = col
+        self.markup_size = int(size)
+        self.markup_style = style
+
+    def set_markup_strokes(self, strokes: list):
+        self.markup_strokes = list(strokes or [])
+        self._active_stroke = None
+        self.update()
+
+    def _widget_to_norm(self, pos: QPointF):
+        pt = self.widget_to_img(pos)
+        w, h = self._img_size()
+        return pt.x() / max(1, w), pt.y() / max(1, h)
+
+    def _erase_stroke_at(self, nx: float, ny: float) -> bool:
+        from .markup import hit_test_stroke
+        kept = [s for s in self.markup_strokes if not hit_test_stroke(s, nx, ny)]
+        if len(kept) != len(self.markup_strokes):
+            self.markup_strokes = kept
+            self.update()
+            return True
+        return False
+
     # Silme fırçası
     def set_brush_mode(self, on):
         self.brush_mode = on
@@ -722,36 +896,58 @@ class ImageViewer(QWidget):
     def _paint_crop(self, p):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self.crop_widget_rect()
-        full = QRectF(self.rect())
-        shade = QColor(0, 0, 0, 150)
-        p.fillRect(QRectF(full.left(), full.top(), full.width(), r.top() - full.top()), shade)
-        p.fillRect(QRectF(full.left(), r.bottom(), full.width(), full.bottom() - r.bottom()), shade)
-        p.fillRect(QRectF(full.left(), r.top(), r.left() - full.left(), r.height()), shade)
-        p.fillRect(QRectF(r.right(), r.top(), full.right() - r.right(), r.height()), shade)
-        p.setPen(QPen(QColor(255, 255, 255, 110), 1))
+        # Yalnızca görselin kırpma dışında kalan kısmını karart; etrafındaki #202020 zemin siyahlaşmasın
+        full = self._image_widget_rect()
+        shade = QColor(0, 0, 0, 145)
+        if r.top() > full.top():
+            p.fillRect(QRectF(full.left(), full.top(), full.width(), r.top() - full.top()), shade)
+        if r.bottom() < full.bottom():
+            p.fillRect(QRectF(full.left(), r.bottom(), full.width(), full.bottom() - r.bottom()), shade)
+        if r.left() > full.left():
+            p.fillRect(QRectF(full.left(), r.top(), r.left() - full.left(), r.height()), shade)
+        if r.right() < full.right():
+            p.fillRect(QRectF(r.right(), r.top(), full.right() - r.right(), r.height()), shade)
+        # Üçler kuralı kılavuz çizgileri
+        p.setPen(QPen(QColor(255, 255, 255, 75), 1))
         for i in (1, 2):
             x = r.left() + r.width() * i / 3
             y = r.top() + r.height() * i / 3
             p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
             p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
-        p.setPen(QPen(QColor("#ffffff"), 2))
+        # İnce beyaz çerçeve
+        p.setPen(QPen(QColor(255, 255, 255, 210), 1.5))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawRect(r)
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor("#ffffff"))
-        hs = self.HANDLE
-        for pt in (r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight(),
-                   QPointF(r.center().x(), r.top()), QPointF(r.center().x(), r.bottom()),
-                   QPointF(r.left(), r.center().y()), QPointF(r.right(), r.center().y())):
-            p.drawRoundedRect(QRectF(pt.x() - hs / 2, pt.y() - hs / 2, hs, hs), 2, 2)
-        # boyut etiketi
+        # Fotoğraflar tarzı kalın beyaz L köşe tutamakları + kısa kenar çubukları
+        arm = min(22.0, r.width() * 0.22, r.height() * 0.22)
+        bar = min(24.0, r.width() * 0.22, r.height() * 0.22)
+        pen = QPen(QColor("#ffffff"), 4.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        # 4 köşe L
+        for (cx, cy, dx, dy) in (
+            (r.left(), r.top(), 1, 1), (r.right(), r.top(), -1, 1),
+            (r.left(), r.bottom(), 1, -1), (r.right(), r.bottom(), -1, -1),
+        ):
+            p.drawLine(QPointF(cx, cy), QPointF(cx + dx * arm, cy))
+            p.drawLine(QPointF(cx, cy), QPointF(cx, cy + dy * arm))
+        # 4 kenar ortası kısa çubuk
+        mx, my = r.center().x(), r.center().y()
+        p.drawLine(QPointF(mx - bar / 2, r.top()), QPointF(mx + bar / 2, r.top()))
+        p.drawLine(QPointF(mx - bar / 2, r.bottom()), QPointF(mx + bar / 2, r.bottom()))
+        p.drawLine(QPointF(r.left(), my - bar / 2), QPointF(r.left(), my + bar / 2))
+        p.drawLine(QPointF(r.right(), my - bar / 2), QPointF(r.right(), my + bar / 2))
+        # Boyut etiketi: kırpma alanının alt ortasında koyu yuvarlak kapsül
         txt = f"{int(self.crop.width())} × {int(self.crop.height())}"
-        p.setPen(QColor("#ffffff"))
+        f = p.font()
+        f.setPixelSize(12)
+        p.setFont(f)
         fm = p.fontMetrics()
-        tw = fm.horizontalAdvance(txt) + 14
-        lab = QRectF(r.left(), max(2, r.top() - 26), tw, 22)
-        p.setBrush(QColor(0, 0, 0, 170))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(lab, 4, 4)
-        p.setPen(QColor("#ffffff"))
+        tw = fm.horizontalAdvance(txt) + 18
+        lx = r.center().x() - tw / 2
+        ly = min(full.bottom() - 32, r.bottom() - 34) if r.height() > 70 else max(4, r.top() - 30)
+        lab = QRectF(lx, ly, tw, 24)
+        p.setBrush(QColor(28, 28, 28, 215))
+        p.setPen(QPen(QColor(255, 255, 255, 28), 1))
+        p.drawRoundedRect(lab, 6, 6)
+        p.setPen(QColor("#f3f3f3"))
         p.drawText(lab, Qt.AlignmentFlag.AlignCenter, txt)

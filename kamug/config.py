@@ -38,8 +38,8 @@ def asset(name: str) -> str:
 
 DEFAULTS = {
     "language": "tr",
-    "theme": "dark",            # dark | light
-    "ui_style": "youtube",
+    "theme": "mica",            # varsayılan: Mica koyu (#202020)
+    "ui_style": "fluent",       # fluent (Windows 11) | youtube | mac
     "status_bar": True,
     "window_buttons": "windows",  # Mac görünümünde: windows (sağda) | mac (solda trafik ışıkları)         # Mac görünümünde alttaki durum çubuğu      # youtube | mac (Mac görünümü: trafik ışıkları, ince çizgiler, küçük köşeler)
     "volume": 100,
@@ -142,6 +142,13 @@ class _JsonStore:
 class Prefs(_JsonStore):
     def __init__(self):
         super().__init__(PREFS_FILE, DEFAULTS)
+        # 4.5+ geçişi: eski sürümden yükselten kullanıcılarda yeni Windows 11 (Fluent) + Mica koyu varsayılanı bir kez uygulanır
+        if not self.data.get("_v45_fluent_migrated"):
+            self.data["ui_style"] = "fluent"
+            self.data["theme"] = "mica"
+            self.data["dark_variant"] = "mica"
+            self.data["_v45_fluent_migrated"] = True
+            self.save()
 
     def get(self, key, default=None):
         if key in self.data:

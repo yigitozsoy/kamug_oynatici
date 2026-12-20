@@ -122,9 +122,11 @@ Source: "..\build\dist\kamug\step\*"; DestDir: "{app}\step"; Tasks: step; Flags:
 Type: filesandordirs; Name: "{app}\_internal"
 ; Güncellemede STEP desteğinden vazgeçildiyse eski motoru kaldır
 Type: filesandordirs; Name: "{app}\step"; Tasks: not step
-; Eski ad (gamma): Başlat menüsü klasörü ve masaüstü kısayolu (yenileri kamug adıyla oluşur)
+; Eski ad (gamma): Başlat menüsü klasörü (iki kapsamda da) ve masaüstü kısayolu (yenileri kamug adıyla oluşur)
 Type: filesandordirs; Name: "{autoprograms}\gamma"
+Type: filesandordirs; Name: "{userprograms}\gamma"
 Type: files; Name: "{autodesktop}\gamma.lnk"
+Type: files; Name: "{userdesktop}\gamma.lnk"
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"

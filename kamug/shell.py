@@ -91,6 +91,43 @@ def type_names():
 FTA_OPEN_IS_SAFE = 0x00010000
 
 
+def cleanup_old_shell():
+    """Eski sürümlerden (gamma / VLCPlus) kalan sağ tık menüsü anahtarlarını ve Başlat klasörünü temizler."""
+    removed = False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\SystemFileAssociations") as sfa:
+            subs = []
+            i = 0
+            while True:
+                try:
+                    subs.append(winreg.EnumKey(sfa, i))
+                except OSError:
+                    break
+                i += 1
+        for sub in subs:
+            for name in OLD_KEY_NAMES:
+                if _delete_tree(winreg.HKEY_CURRENT_USER, rf"Software\Classes\SystemFileAssociations\{sub}\shell\{name}"):
+                    removed = True
+    except OSError:
+        pass
+    for root in (r"Software\Classes\*", r"Software\Classes\Directory"):
+        for name in OLD_KEY_NAMES:
+            if _delete_tree(winreg.HKEY_CURRENT_USER, rf"{root}\shell\{name}"):
+                removed = True
+    # Eski "gamma" Başlat menüsü klasörü (kamug klasörü zaten varsa)
+    appdata = os.environ.get("APPDATA", "")
+    if appdata:
+        old_menu = os.path.join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "gamma")
+        if os.path.isdir(old_menu):
+            import shutil
+            try:
+                shutil.rmtree(old_menu)
+                removed = True
+            except OSError:
+                pass
+    return removed
+
+
 def repair_file_types(exe=None):
     """Kurulumun yazdığı gamma.video / .audio / .image / .model kayıtlarını onarır.
 
@@ -126,6 +163,8 @@ def repair_file_types(exe=None):
     app = r"Software\Classes\Applications\kamug.exe"
     ensure(app, "FriendlyAppName", winreg.REG_SZ, "kamug")
     ensure(app + r"\shell\open\command", "", winreg.REG_SZ, cmd)
+    if cleanup_old_shell():
+        changed = True
     if changed:
         _notify()
     return changed

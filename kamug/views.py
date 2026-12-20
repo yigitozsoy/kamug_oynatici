@@ -62,9 +62,8 @@ class HomeView(QWidget):
         col.addSpacing(10)
         col.addLayout(btns)
         outer.addLayout(col)
-        # Ebeveyni olmayan düğmeyi gizlemek onu ayrı bir üst pencere olarak kurduruyordu (açılışa ~0,5 sn);
-        # düzene (dolayısıyla bu widget'a) eklendikten sonra gizle.
-        self.btn_link.setVisible(bool(prefs.get("yt_enabled", False)))
+        # Ana sayfada 3 seçenek her zaman görünür: Dosya aç · Klasör aç · Linkten aç
+        self.btn_link.setVisible(True)
         outer.addSpacing(26)
 
         self.recent_title = QLabel(t("recent"))

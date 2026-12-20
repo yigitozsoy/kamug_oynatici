@@ -1,7 +1,7 @@
 """Üst çubuk: solda logo, ortada (isteğe bağlı) arama, sağda işlem düğmeleri ve pencere kontrolleri."""
-from PyQt6.QtCore import Qt, pyqtSignal, QRectF, QPointF, QEvent
+from PyQt6.QtCore import Qt, pyqtSignal, QRectF, QPointF, QEvent, QTimer
 from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QFontMetrics
-from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QLineEdit, QToolButton, QSizePolicy
+from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QLineEdit, QToolButton, QPushButton, QSizePolicy, QMenu
 
 from .i18n import t
 from .theme import theme, tinted_logo
@@ -201,6 +201,10 @@ class TitleBar(QWidget):
     prefs_clicked = pyqtSignal()
     sidebar_clicked = pyqtSignal()
     home_clicked = pyqtSignal()
+    media_action = pyqtSignal(str)          # Fluent üst çubuk: edit, rotate, delete, reveal, ...
+    edit_action = pyqtSignal(str)           # Fluent düzenleme modu: back, compare, revert, undo, redo, markup, save, save_as, copy_image
+    markup_changed = pyqtSignal(str, str, int, str)  # tool, color, size, style
+    markup_clear = pyqtSignal()
     minimize = pyqtSignal()
     maximize = pyqtSignal()
     close = pyqtSignal()
@@ -245,6 +249,98 @@ class TitleBar(QWidget):
         # "kamug" küçük harflerinin görsel ortasıyla aynı hizada dursun
         self.left_box.setContentsMargins(0, 6, 0, 0)
         lay.addLayout(self.left_box)
+
+        # Windows 11 (Fluent) görünümünde açık medyanın üst komut düğmeleri (Fotoğraflar uygulaması gibi)
+        self.fluent_bar = QWidget(self)
+        fl = QHBoxLayout(self.fluent_bar)
+        fl.setContentsMargins(4, 0, 0, 0)
+        fl.setSpacing(2)
+        self.btn_f_edit = QPushButton(" " + t("act_edit_image"), self.fluent_bar)
+        self.btn_f_edit.setObjectName("FluentEditBtn")
+        self.btn_f_edit.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_f_edit.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        theme.icon(self.btn_f_edit, "edit", "text", 16)
+        self.btn_f_edit.clicked.connect(lambda: self.media_action.emit("edit"))
+        fl.addWidget(self.btn_f_edit)
+        self._f_btns = {"edit": self.btn_f_edit}
+        for key, ic, tip_key, chk in (
+            ("rotate", "rotate_fluent", "rotate", False),
+            ("delete", "delete_fluent", "act_delete", False),
+            ("folder_panel", "folder_open", "toggle_panel", True),
+            ("pin", "pin_outline", "pin_tip", True),
+            ("series", "tv", "act_series", False),
+            ("transcript", "notes", "act_transcript", False),
+            ("download", "download", "act_download", False),
+            ("more", "more_horiz", "more", False),
+        ):
+            b = IconButton(ic, t(tip_key), 34, 18, checkable=chk)
+            b.setFixedSize(34, 30)
+            if key == "pin":
+                b.clicked.connect(self.pin_clicked.emit)
+            else:
+                b.clicked.connect(lambda _=False, k=key: self.media_action.emit(k))
+            fl.addWidget(b)
+            self._f_btns[key] = b
+        self.fluent_bar.hide()
+        lay.addWidget(self.fluent_bar)
+
+        # Windows 11 (Fluent) düzenleme modu üst çubuğu: ←, karşılaştır, Sıfırla, geri al, yinele
+        self.edit_left_bar = QWidget(self)
+        el = QHBoxLayout(self.edit_left_bar)
+        el.setContentsMargins(0, 0, 0, 0)
+        el.setSpacing(2)
+        self.btn_ed_back = IconButton("back", t("close"), 34, 18)
+        self.btn_ed_back.setFixedSize(34, 30)
+        self.btn_ed_back.clicked.connect(lambda: self.edit_action.emit("back"))
+        self.btn_ed_compare = IconButton("compare", t("compare_tip"), 34, 18, checkable=True)
+        self.btn_ed_compare.setFixedSize(34, 30)
+        self.btn_ed_compare.clicked.connect(lambda: self.edit_action.emit("compare"))
+        self.btn_ed_revert = QPushButton(t("reset"), self.edit_left_bar)
+        self.btn_ed_revert.setObjectName("FluentRevertBtn")
+        self.btn_ed_revert.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ed_revert.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_ed_revert.clicked.connect(lambda: self.edit_action.emit("revert"))
+        self.btn_ed_undo = IconButton("undo", t("undo") + " (Ctrl+Z)", 34, 18)
+        self.btn_ed_undo.setFixedSize(34, 30)
+        self.btn_ed_undo.clicked.connect(lambda: self.edit_action.emit("undo"))
+        self.btn_ed_redo = IconButton("redo", t("redo") + " (Ctrl+Y)", 34, 18)
+        self.btn_ed_redo.setFixedSize(34, 30)
+        self.btn_ed_redo.clicked.connect(lambda: self.edit_action.emit("redo"))
+        self.btn_ed_markup = IconButton("markup", t("markup_tip"), 34, 18, checkable=True)
+        self.btn_ed_markup.setFixedSize(34, 30)
+        self.btn_ed_markup.clicked.connect(lambda: self.edit_action.emit("markup"))
+        self.btn_ed_compare.hide()
+        for w in (self.btn_ed_back, self.btn_ed_revert, self.btn_ed_undo, self.btn_ed_redo, self.btn_ed_markup):
+            el.addWidget(w)
+        self.edit_left_bar.hide()
+        lay.addWidget(self.edit_left_bar)
+
+        # Çizim (Markup) modunda üst çubuğun ortasında Kalem / Fosforlu / Silgi araçları
+        self._markup_mode = False
+        self._mk_tool = "pen"
+        self._mk_state = {
+            "pen": ["#e81123", 8, "free"],
+            "highlighter": ["#fff100", 28, "free"],
+        }
+        self._mk_pop = None
+        self.markup_bar = QWidget(self)
+        ml = QHBoxLayout(self.markup_bar)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.setSpacing(4)
+        self.btn_mk_pen = IconButton("pen_tip", t("markup_pen"), 36, 18, checkable=True)
+        self.btn_mk_pen.setFixedSize(38, 32)
+        self.btn_mk_pen.clicked.connect(lambda: self._select_markup_tool("pen"))
+        self.btn_mk_hi = IconButton("highlighter", t("markup_highlighter"), 36, 18, checkable=True)
+        self.btn_mk_hi.setFixedSize(38, 32)
+        self.btn_mk_hi.clicked.connect(lambda: self._select_markup_tool("highlighter"))
+        self.btn_mk_eraser = IconButton("eraser", t("markup_eraser"), 36, 18, checkable=True)
+        self.btn_mk_eraser.setFixedSize(38, 32)
+        self.btn_mk_eraser.clicked.connect(lambda: self._select_markup_tool("eraser"))
+        for b in (self.btn_mk_pen, self.btn_mk_hi, self.btn_mk_eraser):
+            ml.addWidget(b)
+        self.btn_mk_pen.setChecked(True)
+        self.markup_bar.hide()
+
         # indirme sırası sürerken: halka + yüzde (tıklayınca indirme penceresi)
         self.dl_chip = DownloadChip(self)
         self.dl_chip.clicked.connect(self.downloads_clicked.emit)
@@ -294,10 +390,27 @@ class TitleBar(QWidget):
         self.right_box = QHBoxLayout()
         self.right_box.setSpacing(4)
         lay.addLayout(self.right_box)
+        self.btn_ed_save = QPushButton(t("save") + "  ⌄", self)
+        self.btn_ed_save.setObjectName("FluentSaveBtn")
+        self.btn_ed_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_ed_save.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.btn_ed_save.clicked.connect(self._open_edit_save_menu)
+        self.btn_ed_save.hide()
+        lay.addWidget(self.btn_ed_save)
         self._tb_widgets = {"prefs": self.btn_prefs, "open_file": self.btn_open, "open_folder": self.btn_folder,
                             "download": self.btn_download, "update": self.btn_update,
                             "theme": self.btn_theme, "pin": self.btn_pin, "panel": self.btn_menu}
         self._pin_allowed = True
+        self._edit_mode = False
+        self._item_name = ""
+        self._item_kind = None
+        self._item_stream = False
+        self._series_mode = None
+        self.lbl_filename = QLabel("", self)
+        self.lbl_filename.setObjectName("TitleFilename")
+        self.lbl_filename.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_filename.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.lbl_filename.hide()
         lay.addSpacing(10)
 
         self.btn_min = self._win_btn("win_min", "WinBtn", self.minimize)
@@ -316,6 +429,10 @@ class TitleBar(QWidget):
     def apply_personalization(self):
         """Düğmelerin sol/sağ grup, sıra ve görünürlüğünü tercihlerden uygular."""
         from . import layout_prefs as lp
+        from .theme import fluent_style
+        from .config import prefs
+        fluent = fluent_style()
+        default_tb = not prefs.get("tb_layout")
         for box in (self.left_box, self.right_box):
             while box.count():
                 box.takeAt(0)
@@ -327,14 +444,207 @@ class TitleBar(QWidget):
             w = self._tb_widgets.get(key)
             if w is None:
                 continue
-            box.addWidget(w)
+            # Fluent'te pin ve tercihler (•••) solda, sağ tarafta yalnızca pencere düğmeleri (— □ ×) kalır
+            target_box = self.left_box if (fluent and default_tb and key in ("prefs", "pin")) else box
+            target_box.addWidget(w)
             show = bool(vis) and (key != "pin" or self._pin_allowed)
             if key == "download":                 # yalnızca Linkten indir açıksa
-                from .config import prefs
                 show = show and bool(prefs.get("yt_enabled", False))
             if key == "update":                   # yalnızca yeni sürüm varken
                 show = show and self.update_ready
+            # Fluent'te aydınlık/karanlık değiştirici ayarlarda, sağ panel düğmesi yok (klasör simgesi açar)
+            if fluent and default_tb and key in ("theme", "panel"):
+                show = False
+            # Medya açıkken pin ve ••• zaten fluent_bar içinde; tekrar etmesin
+            if fluent and default_tb and self._item_kind is not None and key in ("prefs", "pin"):
+                show = False
             w.setVisible(show)
+        self._update_fluent_bar()
+        self._place_filename()
+        QTimer.singleShot(0, self._place_filename)
+
+    def set_item(self, item):
+        """Açık medyaya göre Fluent üst çubuktaki dosya adını ve işlem düğmelerini günceller."""
+        self._item_name = item.name if item else ""
+        self._item_kind = item.kind if item else None
+        self._item_stream = bool(item is not None and item.is_stream)
+        if item is None:
+            self._series_mode = None
+        is_img = self._item_kind == "image"
+        self.btn_f_edit.setText(" " + (t("act_edit_image") if is_img else t("act_edit")))
+        self.btn_f_edit.setToolTip(t("act_edit_image") if is_img else t("act_edit"))
+        theme.icon(self.btn_f_edit, "edit" if is_img else "cut", "text", 16)
+        self.apply_personalization()
+
+    def set_series_mode(self, mode):
+        self._series_mode = mode
+        b = self._f_btns["series"]
+        b.setToolTip(t("act_movie") if mode == "movie" else t("act_series"))
+        b.set_icon_name("movie" if mode == "movie" else "tv")
+        self._update_fluent_bar()
+
+    def _open_edit_save_menu(self):
+        m = QMenu(self)
+        m.addAction(t("save"), lambda: self.edit_action.emit("save"))
+        m.addAction(t("save_as"), lambda: self.edit_action.emit("save_as"))
+        m.addAction(t("copy_image"), lambda: self.edit_action.emit("copy_image"))
+        pos = self.btn_ed_save.mapToGlobal(self.btn_ed_save.rect().bottomLeft())
+        m.exec(pos)
+
+    def set_edit_mode(self, on: bool):
+        """Görsel düzenleyici açıkken Fluent üst çubuğu Fotoğraflar düzenleme şeridine dönüştürür."""
+        self._edit_mode = bool(on)
+        if not self._edit_mode:
+            self.set_markup_mode(False)
+        self.apply_personalization()
+
+    def set_markup_mode(self, on: bool):
+        self._markup_mode = bool(on) and self._edit_mode
+        self.btn_ed_markup.setChecked(self._markup_mode)
+        self.markup_bar.setVisible(self._markup_mode)
+        if self._markup_mode:
+            self._sync_markup_icons()
+            col, sz, st = self._mk_state.get(self._mk_tool, ["#e81123", 8, "free"])
+            self.markup_changed.emit(self._mk_tool, col, sz, st)
+        self._place_filename()
+
+    def _sync_markup_icons(self):
+        self.btn_mk_pen.setChecked(self._mk_tool == "pen")
+        self.btn_mk_hi.setChecked(self._mk_tool == "highlighter")
+        self.btn_mk_eraser.setChecked(self._mk_tool == "eraser")
+        from . import icons
+        from PyQt6.QtCore import QSize
+        self.btn_mk_pen.setIcon(icons.icon("pen_tip", self._mk_state["pen"][0], 18))
+        self.btn_mk_pen.setIconSize(QSize(18, 18))
+        self.btn_mk_hi.setIcon(icons.icon("highlighter", self._mk_state["highlighter"][0], 18))
+        self.btn_mk_hi.setIconSize(QSize(18, 18))
+
+    def _select_markup_tool(self, tool: str):
+        was_same = (self._mk_tool == tool)
+        self._mk_tool = tool
+        self._sync_markup_icons()
+        if tool == "eraser":
+            self.markup_changed.emit("eraser", "#000000", 16, "free")
+            if was_same:
+                m = QMenu(self)
+                m.addAction(t("markup_clear_all"), self.markup_clear.emit)
+                m.exec(self.btn_mk_eraser.mapToGlobal(self.btn_mk_eraser.rect().bottomLeft()))
+            return
+        col, sz, st = self._mk_state[tool]
+        self.markup_changed.emit(tool, col, sz, st)
+        if was_same:
+            self._open_markup_popover(tool)
+
+    def _open_markup_popover(self, tool: str):
+        from .markup import MarkupPopover
+        if self._mk_pop is None:
+            self._mk_pop = MarkupPopover(self)
+            self._mk_pop.changed.connect(self._on_markup_pop_changed)
+        col, sz, st = self._mk_state[tool]
+        self._mk_pop.configure(col, sz, st, tool == "highlighter")
+        btn = self.btn_mk_pen if tool == "pen" else self.btn_mk_hi
+        sh = self._mk_pop.sizeHint()
+        pt = btn.mapToGlobal(btn.rect().bottomLeft())
+        x = pt.x() + (btn.width() - sh.width()) // 2
+        self._mk_pop.move(max(8, x), pt.y() + 6)
+        self._mk_pop.show()
+
+    def _on_markup_pop_changed(self, col: str, sz: int, st: str):
+        if self._mk_tool in self._mk_state:
+            self._mk_state[self._mk_tool] = [col, sz, st]
+            self._sync_markup_icons()
+            self.markup_changed.emit(self._mk_tool, col, sz, st)
+
+    def set_edit_state(self, can_undo: bool, can_redo: bool, dirty: bool, comparing: bool, saving: bool = False):
+        self.btn_ed_undo.setEnabled(can_undo and not saving)
+        self.btn_ed_redo.setEnabled(can_redo and not saving)
+        self.btn_ed_revert.setEnabled(dirty and not saving)
+        self.btn_ed_compare.setChecked(comparing)
+        self.btn_ed_compare.setEnabled(not saving)
+        self.btn_ed_save.setEnabled(not saving)
+
+    def _update_fluent_bar(self):
+        from .theme import fluent_style
+        from .config import prefs
+        fluent = fluent_style()
+        editing = fluent and self._edit_mode
+        has_item = self._item_kind is not None
+        self.brand.setVisible(not editing)
+        self.edit_left_bar.setVisible(editing)
+        self.btn_ed_save.setVisible(editing)
+        if editing:
+            for w in self._tb_widgets.values():
+                w.hide()
+            self.fluent_bar.hide()
+            return
+        self.wordmark.setVisible(not (fluent and has_item))
+        self.fluent_bar.setVisible(fluent and has_item)
+        if not (fluent and has_item):
+            return
+        k = self._item_kind
+        stream = self._item_stream
+        vis = {
+            "edit": (k != "model") and not stream,
+            "rotate": k == "model",
+            "delete": not stream,
+            "folder_panel": not stream,
+            "pin": self._pin_allowed,
+            "series": k == "video" and self._series_mode is not None and not stream,
+            "transcript": k in ("video", "audio") and bool(prefs.get("transcript_enabled", False)) and not stream,
+            "download": stream,
+            "more": True,
+        }
+        for key, on in vis.items():
+            self._f_btns[key].setVisible(on)
+
+    def _place_filename(self):
+        """Fluent görünümünde dosya adını (ya da çizim modunda Kalem/Fosforlu/Silgi araçlarını) ortaya yerleştirir."""
+        from .theme import fluent_style
+        if fluent_style() and self._markup_mode:
+            self.lbl_filename.hide()
+            mw = self.markup_bar.sizeHint().width()
+            mh = self.markup_bar.sizeHint().height()
+            self.markup_bar.setGeometry((self.width() - mw) // 2, (self.height() - mh) // 2, mw, mh)
+            self.markup_bar.show()
+            self.markup_bar.raise_()
+            return
+        self.markup_bar.hide()
+        show = fluent_style() and bool(self._item_name) and not self.search.isVisible()
+        self.lbl_filename.setVisible(show)
+        if not show:
+            return
+        left_end = 12
+        for w in (self.brand, self.fluent_bar, self.edit_left_bar, self.dl_chip):
+            if w.isVisible():
+                left_end = max(left_end, w.geometry().right() + 10)
+        for i in range(self.left_box.count()):
+            w = self.left_box.itemAt(i).widget()
+            if w and w.isVisible():
+                left_end = max(left_end, w.geometry().right() + 10)
+        right_start = self.width() - 12
+        for w in (self.btn_ed_save, self.btn_min, self.btn_max, self.btn_close):
+            if w.isVisible():
+                right_start = min(right_start, w.geometry().left() - 10)
+        for i in range(self.right_box.count()):
+            w = self.right_box.itemAt(i).widget()
+            if w and w.isVisible():
+                right_start = min(right_start, w.geometry().left() - 10)
+        avail = max(0, right_start - left_end)
+        if avail < 60:
+            self.lbl_filename.hide()
+            return
+        fm = QFontMetrics(self.lbl_filename.font())
+        elided = fm.elidedText(self._item_name, Qt.TextElideMode.ElideMiddle, min(avail, 480))
+        self.lbl_filename.setText(elided)
+        tw = min(avail, fm.horizontalAdvance(elided) + 16)
+        cx = self.width() // 2
+        x = max(left_end, min(right_start - tw, cx - tw // 2))
+        self.lbl_filename.setGeometry(x, 0, tw, self.height())
+        self.lbl_filename.raise_()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place_filename()
 
     def apply_style(self):
         """YouTube (Windows düğmeleri sağda) ya da Mac görünümü (trafik ışıkları solda, daha alçak çubuk)."""
@@ -354,18 +664,24 @@ class TitleBar(QWidget):
         self._lay.setContentsMargins(12 if fluent else 16 if mac else 12, 0, 10 if lights else 0, 0)
         self.left_box.setContentsMargins(0, 0 if mac else 6, 0, 0)
         self.dl_box.setContentsMargins(4, 0 if mac else 6, 0, 0)
-        for w in self._tb_widgets.values():
+        for k, w in self._tb_widgets.items():
             if fluent:
-                w.setFixedSize(40, 36)
+                w.setFixedSize(36, 32)
+                if hasattr(w, "_ticon"):
+                    theme.icon(w, w._ticon[0], w._ticon[1], 18)
                 continue
             n = 32 if mac else (36 if w is self.btn_prefs else 40)
             w.setFixedSize(n, n)
+            if hasattr(w, "_ticon"):
+                sz = 24 if k == "prefs" else (21 if k == "pin" else 22)
+                theme.icon(w, w._ticon[0], w._ticon[1], sz)
+        self.apply_personalization()
 
     def paintEvent(self, e):
         super().paintEvent(e)
-        from .theme import compact_style, side_bg, qcolor
+        from .theme import mac_style, side_bg, qcolor
         side = getattr(self.window(), "right", None)
-        if not compact_style() or side is None or not side.isVisible():
+        if not mac_style() or side is None or not side.isVisible():
             return
         x = side.mapTo(self.window(), side.rect().topLeft()).x() - self.mapTo(self.window(), self.rect().topLeft()).x()
         p = QPainter(self)
@@ -390,13 +706,16 @@ class TitleBar(QWidget):
         self.btn_search.setVisible(on)
         if not on and self.search.text():
             self.search.clear()
+        self._place_filename()
 
     def set_sidebar_checked(self, on):
         self.btn_menu.setChecked(on)
+        if "folder_panel" in self._f_btns:
+            self._f_btns["folder_panel"].setChecked(on)
 
     def is_drag_area(self, widget):
         """Pencereyi sürüklemek / Windows Snap için başlık çubuğunun boş alanı mı?"""
-        return widget is self or widget is None
+        return widget is self or widget is None or widget is self.lbl_filename
 
     def _win_btn(self, icon_name, obj, sig):
         b = QToolButton(self)
@@ -414,9 +733,12 @@ class TitleBar(QWidget):
         self.btn_theme.setToolTip(t("light_mode") if dark else t("dark_mode"))
 
     def set_pinned(self, on):
-        self.btn_pin.setChecked(on)
-        self.btn_pin.set_icon_name("pin" if on else "pin_outline")
-        self.btn_pin.setToolTip(t("unpin_tip") if on else t("pin_tip"))
+        for b in (self.btn_pin, self._f_btns.get("pin")):
+            if b is None:
+                continue
+            b.setChecked(on)
+            b.set_icon_name("pin" if on else "pin_outline")
+            b.setToolTip(t("unpin_tip") if on else t("pin_tip"))
 
     def set_pin_allowed(self, allowed):
         self._pin_allowed = allowed

@@ -255,13 +255,21 @@ class Sidebar(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("Sidebar")
+        self.setObjectName("MainArea" if fluent_style() else "Sidebar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setMinimumWidth(340)
         self.setMaximumWidth(460)
-        lay = QVBoxLayout(self)
+        self._outer = QVBoxLayout(self)
+        self._outer.setContentsMargins(0, 0, 0, 0)
+        self._outer.setSpacing(0)
+        self.card = QWidget(self)
+        self.card.setObjectName("EditCard" if fluent_style() else "SidebarInner")
+        self.card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._outer.addWidget(self.card, 1)
+        lay = QVBoxLayout(self.card)
         lay.setContentsMargins(4, 0, 8, 0)
         lay.setSpacing(6)
+        self._inner_lay = lay
 
         head = QHBoxLayout()
         head.setContentsMargins(8, 6, 0, 0)
@@ -331,10 +339,17 @@ class Sidebar(QWidget):
         theme.changed.connect(lambda _: self.view.viewport().update())
 
     def _apply_style(self):
-        mac = compact_style()
-        self._chip_lay.setContentsMargins(*((2, 2, 2, 2) if mac else (0, 0, 0, 0)))
-        self._chip_lay.setSpacing(1 if mac else 8)
-        self.layout().setContentsMargins(*((8, 8, 10, 0) if mac else (4, 0, 8, 0)))
+        fluent = fluent_style()
+        mac = mac_style()
+        self.setObjectName("MainArea" if fluent else "Sidebar")
+        self.card.setObjectName("EditCard" if fluent else "SidebarInner")
+        for w in (self, self.card):
+            w.style().unpolish(w)
+            w.style().polish(w)
+        self._outer.setContentsMargins(*((8, 6, 12, 8) if fluent else (0, 0, 0, 0)))
+        self._chip_lay.setContentsMargins(*((2, 2, 2, 2) if (mac or fluent) else (0, 0, 0, 0)))
+        self._chip_lay.setSpacing(4 if fluent else (1 if mac else 8))
+        self._inner_lay.setContentsMargins(*((8, 8, 8, 8) if fluent else ((8, 8, 10, 0) if mac else (4, 0, 8, 0))))
 
     def _on_chip(self, key):
         self.set_filter_visual(key)

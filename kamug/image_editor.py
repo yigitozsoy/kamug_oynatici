@@ -3,17 +3,21 @@ import copy
 import os
 
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
-from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QRectF, QThread
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QRectF, QThread, QSize
+from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QPixmap, QPainterPath
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider, QPushButton, QScrollArea,
-                             QSpinBox, QFileDialog, QMessageBox, QGridLayout, QComboBox, QButtonGroup)
+                             QSpinBox, QFileDialog, QMessageBox, QGridLayout, QComboBox, QButtonGroup,
+                             QStackedWidget, QApplication)
 
-from . import image_io, thumbs
+from . import icons, image_io, thumbs
 from .config import prefs
 from .i18n import t
+from .theme import theme, color, qcolor, accent, fluent_style
 from .widgets import IconButton, Chip, Pill, Divider, SwitchCheckBox
 
 DEFAULT_STATE = dict(rot=0, flip_h=False, flip_v=False, crop=None, brightness=0, contrast=0, saturation=0,
-                     sharpness=0, warmth=0, blur=0, vignette=0, filter="none", resize=None, bg=None, base=0)
+                     sharpness=0, warmth=0, blur=0, vignette=0, filter="none", resize=None, bg=None, base=0,
+                     strokes=[])
 # base: düzenleyicinin temel görsel listesindeki sıra (0 = dosyanın kendisi). Büyütme ve nesne silme yeni bir temel
 # görsel üretir, durum yalnızca sırasını tutar; böylece geri al / yinele bu işlemleri de kapsar.
 
@@ -22,7 +26,7 @@ RATIOS = [("free", None), ("original", "orig"), ("1:1", 1.0), ("4:3", 4 / 3), ("
           ("9:16", 9 / 16), ("4:5", 4 / 5), ("21:9", 21 / 9)]
 
 
-def render(img: Image.Image, st: dict, skip_crop=False, final=False) -> Image.Image:
+def render(img: Image.Image, st: dict, skip_crop=False, final=False, skip_strokes=False) -> Image.Image:
     """Düzenleme adımlarını sırayla uygular."""
     rot = st["rot"] % 360
     if rot == 90:
@@ -89,6 +93,17 @@ def render(img: Image.Image, st: dict, skip_crop=False, final=False) -> Image.Im
     if alpha is not None:
         rgb = rgb.convert("RGBA")
         rgb.putalpha(alpha)
+    if st.get("strokes") and not skip_strokes and not skip_crop:
+        from PyQt6.QtGui import QImage
+        from .markup import paint_strokes
+        qi = image_io.pil_to_qimage(rgb).convertToFormat(QImage.Format.Format_RGBA8888)
+        p = QPainter(qi)
+        paint_strokes(p, st["strokes"], QRectF(0, 0, qi.width(), qi.height()))
+        p.end()
+        ptr = qi.constBits()
+        ptr.setsize(qi.sizeInBytes())
+        out_rgba = Image.frombytes("RGBA", (qi.width(), qi.height()), bytes(ptr), "raw", "RGBA", qi.bytesPerLine())
+        rgb = out_rgba if alpha is not None else out_rgba.convert("RGB")
     if final and st["resize"]:
         tw, th = st["resize"]
         if tw > 0 and th > 0 and (tw, th) != rgb.size:
@@ -231,13 +246,212 @@ class _Slider(QWidget):
         self.s.setValue(0)
 
 
+class _EditTabBtn(QPushButton):
+    """Fotoğraflar tarzı üst kategori sekmesi: üstte simge, altta ad, seçiliyken altta ince vurgu çizgisi."""
+
+    def __init__(self, icon_name: str, label: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("EditTabBtn")
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFixedHeight(58)
+        self._icon_name = icon_name
+        self._label = label
+        theme.bind(self, lambda w: w.update())
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        active = self.isChecked()
+        fg = color("text" if active else "text2")
+        pm = icons.pixmap(self._icon_name, fg, 20)
+        p.drawPixmap(int((self.width() - 20) / 2), 10, pm)
+        f = QFont(self.font())
+        f.setPixelSize(11)
+        f.setWeight(QFont.Weight.DemiBold if active else QFont.Weight.Normal)
+        p.setFont(f)
+        p.setPen(qcolor("text" if active else "text2"))
+        p.drawText(QRectF(2, 33, self.width() - 4, 16), Qt.AlignmentFlag.AlignCenter, self._label)
+        if active:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(accent()))
+            iw = 20
+            p.drawRoundedRect(QRectF((self.width() - iw) / 2, self.height() - 4, iw, 2.5), 1.25, 1.25)
+        p.end()
+
+
+class _RatioTile(QPushButton):
+    """En-boy oranı kutucuğu: orana göre çizilmiş ince dikdörtgen + altında ad."""
+
+    def __init__(self, label: str, ratio, parent=None):
+        super().__init__(parent)
+        self.setObjectName("RatioTile")
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFixedHeight(54)
+        self._label = label
+        self._ratio = ratio
+        theme.bind(self, lambda w: w.update())
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        active = self.isChecked()
+        fg = qcolor("text" if active else "text2")
+        # Üstte oranı gösteren küçük dikdörtgen / simge
+        cx, cy = self.width() / 2.0, 18.0
+        if self._ratio is None:
+            # Serbest: köşeli çerçeve
+            p.setPen(QPen(fg, 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            r = QRectF(cx - 8, cy - 8, 16, 16)
+            p.drawRoundedRect(r, 2.5, 2.5)
+            p.drawLine(int(cx - 4), int(cy), int(cx + 4), int(cy))
+            p.drawLine(int(cx), int(cy - 4), int(cx), int(cy + 4))
+        elif self._ratio == "orig":
+            pm = icons.pixmap("image", color("text" if active else "text2"), 18)
+            p.drawPixmap(int(cx - 9), int(cy - 9), pm)
+        else:
+            rval = float(self._ratio)
+            if rval >= 1.0:
+                rw = 18.0
+                rh = max(7.0, rw / rval)
+            else:
+                rh = 18.0
+                rw = max(7.0, rh * rval)
+            p.setPen(QPen(fg, 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(QRectF(cx - rw / 2, cy - rh / 2, rw, rh), 2.0, 2.0)
+        f = QFont(self.font())
+        f.setPixelSize(11)
+        f.setWeight(QFont.Weight.DemiBold if active else QFont.Weight.Normal)
+        p.setFont(f)
+        p.setPen(fg)
+        p.drawText(QRectF(2, 32, self.width() - 4, 18), Qt.AlignmentFlag.AlignCenter, self._label)
+        p.end()
+
+
+class _ToolCard(QWidget):
+    """Fotoğraflar tarzı açılır-kapanır yuvarlak kart: üstte simge + başlık + (i) + ok, altta kontroller."""
+    toggled = pyqtSignal(bool)
+
+    def __init__(self, icon_name: str, title: str, info_tip: str = "", expanded: bool = True, parent=None):
+        super().__init__(parent)
+        self.setObjectName("ToolCard")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._expanded = expanded
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        head = QWidget(self)
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(2, 2, 6, 2)
+        hl.setSpacing(4)
+        self.btn_head = QPushButton("  " + title, head)
+        self.btn_head.setObjectName("ToolCardHead")
+        self.btn_head.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_head.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        theme.icon(self.btn_head, icon_name, "text", 17)
+        self.btn_head.clicked.connect(self.toggle)
+        hl.addWidget(self.btn_head, 1)
+        if info_tip:
+            bi = IconButton("info", info_tip, 26, 15)
+            bi.setFixedSize(26, 26)
+            hl.addWidget(bi)
+        self.btn_chev = IconButton("expand_more", "", 26, 16)
+        self.btn_chev.setFixedSize(26, 26)
+        self.btn_chev.clicked.connect(self.toggle)
+        hl.addWidget(self.btn_chev)
+        outer.addWidget(head)
+
+        self.sep = Divider()
+        outer.addWidget(self.sep)
+        self.content = QWidget(self)
+        self.body_lay = QVBoxLayout(self.content)
+        self.body_lay.setContentsMargins(10, 8, 10, 10)
+        self.body_lay.setSpacing(8)
+        outer.addWidget(self.content)
+        self.set_expanded(expanded)
+
+    def toggle(self):
+        self.set_expanded(not self._expanded)
+        self.toggled.emit(self._expanded)
+
+    def set_expanded(self, on: bool):
+        self._expanded = bool(on)
+        self.sep.setVisible(self._expanded)
+        self.content.setVisible(self._expanded)
+        self.btn_chev.set_icon_name("expand_more" if not self._expanded else "chevron_right")
+
+
+class _FilterTile(QPushButton):
+    """Canlı küçük resim önizlemeli filtre kutucuğu (Fotoğraflar Stylize › Filters gibi)."""
+
+    def __init__(self, label: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("FilterTile")
+        self.setCheckable(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setFixedHeight(86)
+        self._label = label
+        self._pm = None
+        theme.bind(self, lambda w: w.update())
+
+    def set_preview(self, pm: QPixmap):
+        self._pm = pm
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        active = self.isChecked()
+        tw = min(self.width() - 10, 78)
+        th = 54
+        rx = (self.width() - tw) / 2.0
+        ry = 4.0
+        rect = QRectF(rx, ry, tw, th)
+        path = QPainterPath()
+        path.addRoundedRect(rect, 6, 6)
+        p.save()
+        p.setClipPath(path)
+        if self._pm is not None and not self._pm.isNull():
+            p.drawPixmap(rect, self._pm, QRectF(self._pm.rect()))
+        else:
+            p.fillRect(rect, qcolor("surface"))
+        p.restore()
+        if active:
+            p.setPen(QPen(QColor(accent()), 2.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect.adjusted(-1, -1, 1, 1), 7, 7)
+        else:
+            p.setPen(QPen(QColor(255, 255, 255, 22), 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRoundedRect(rect, 6, 6)
+        f = QFont(self.font())
+        f.setPixelSize(11)
+        f.setWeight(QFont.Weight.DemiBold if active else QFont.Weight.Normal)
+        p.setFont(f)
+        p.setPen(qcolor("text" if active else "text2"))
+        p.drawText(QRectF(2, ry + th + 4, self.width() - 4, 20), Qt.AlignmentFlag.AlignCenter, self._label)
+        p.end()
+
+
 class ImageEditPanel(QWidget):
     closed = pyqtSignal()
     saved = pyqtSignal(str)
+    state_changed = pyqtSignal()
 
     def __init__(self, win, item, viewer):
         super().__init__()
-        self.setObjectName("Sidebar")
+        self.setObjectName("MainArea" if fluent_style() else "Sidebar")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.win = win
         self.item = item
@@ -253,6 +467,7 @@ class ImageEditPanel(QWidget):
         self._build()
         # Düzenleyici hangi yoldan kapanırsa kapansın (kaydet, kapat, hata) kırpma çerçevesi görüntüleyicide kalmasın
         self.closed.connect(self._leave_crop)
+        self.viewer.stroke_committed.connect(self._on_stroke_committed)
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(25)
@@ -262,10 +477,24 @@ class ImageEditPanel(QWidget):
 
     # ---------------------------------------------------------------- arayüz
     def _build(self):
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 4, 8, 8)
+        fluent = fluent_style()
+        root = QVBoxLayout(self)
+        root.setContentsMargins(8, 6, 12, 8) if fluent else root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+
+        card = QWidget(self)
+        card.setObjectName("EditCard" if fluent else "Sidebar")
+        card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        root.addWidget(card, 1)
+
+        outer = QVBoxLayout(card)
+        outer.setContentsMargins(12, 8, 12, 10) if fluent else outer.setContentsMargins(8, 4, 8, 8)
         outer.setSpacing(6)
-        head = QHBoxLayout()
+
+        # YouTube/Mac üst başlığı (Fluent'te bunlar doğrudan pencere üst çubuğunda)
+        self._head_widget = QWidget(card)
+        head = QHBoxLayout(self._head_widget)
+        head.setContentsMargins(0, 0, 0, 0)
         title = QLabel(t("edit_image_title"))
         title.setObjectName("SectionTitle")
         head.addWidget(title, 1)
@@ -275,97 +504,163 @@ class ImageEditPanel(QWidget):
         self.btn_redo.clicked.connect(self.redo)
         btn_close = IconButton("close", t("close"), 36, 20)
         btn_close.clicked.connect(self.request_close)
-        # Önce / sonra: görüntüleyicide kaydırılan çizgi, solda dosyanın aslı
         self.btn_compare = IconButton("compare", t("compare_tip"), 36, 20, checkable=True)
         self.btn_compare.clicked.connect(self._toggle_compare)
         for b in (self.btn_compare, self.btn_undo, self.btn_redo, btn_close):
             head.addWidget(b)
-        outer.addLayout(head)
-        self.lbl_size = QLabel("")
-        self.lbl_size.setObjectName("Secondary")
-        outer.addWidget(self.lbl_size)
+        self._head_widget.setVisible(not fluent)
+        outer.addWidget(self._head_widget)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        body = QWidget()
-        self.body = body
-        lay = QVBoxLayout(body)
-        lay.setContentsMargins(4, 4, 10, 4)
-        lay.setSpacing(8)
-        scroll.setWidget(body)
-        outer.addWidget(scroll, 1)
+        # 4 kategori sekmesi: Kırp | Ayarla | Yapay zekâ | Filtreler
+        tab_row = QHBoxLayout()
+        tab_row.setContentsMargins(0, 0, 0, 0)
+        tab_row.setSpacing(2)
+        self._tab_group = QButtonGroup(self)
+        self._tab_btns = []
+        for idx, (ic, lbl) in enumerate((
+            ("crop", t("crop")),
+            ("brightness", t("adjustments")),
+            ("auto_fix", t("ai_tools")),
+            ("palette", t("filters")),
+        )):
+            tb = _EditTabBtn(ic, lbl, card)
+            self._tab_group.addButton(tb, idx)
+            tb.clicked.connect(lambda _=False, i=idx: self._switch_tab(i))
+            tab_row.addWidget(tb, 1)
+            self._tab_btns.append(tb)
+        self._tab_btns[0].setChecked(True)
+        outer.addLayout(tab_row)
+        outer.addWidget(Divider())
 
-        # Kırp & döndür
-        lay.addWidget(self._title(t("crop_rotate")))
+        self.tabs = QStackedWidget(card)
+        self.body = self.tabs
+        outer.addWidget(self.tabs, 1)
+
+        def _make_page():
+            sc = QScrollArea()
+            sc.setWidgetResizable(True)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            w = QWidget()
+            l = QVBoxLayout(w)
+            l.setContentsMargins(2, 8, 6, 8)
+            l.setSpacing(10)
+            sc.setWidget(w)
+            self.tabs.addWidget(sc)
+            return l
+
+        # ---------------- Sekme 0: Kırp, Döndür, En-boy oranı, Boyutlandır
+        lay0 = _make_page()
+        lay0.addWidget(self._title(t("rotate")))
         row = QHBoxLayout()
-        row.setSpacing(4)
+        row.setSpacing(8)
         for name, tip, fn in (("rotate_left", t("rotate_left"), lambda: self._rotate(-90)),
-                              ("rotate_right", t("rotate_right"), lambda: self._rotate(90)),
+                              ("rotate_fluent", t("rotate_right"), lambda: self._rotate(90)),
                               ("flip_h", t("flip_h"), lambda: self._flip("flip_h")),
                               ("flip_v", t("flip_v"), lambda: self._flip("flip_v"))):
-            b = IconButton(name, tip, 40, 22)
+            b = IconButton(name, tip, 42, 20)
             b.clicked.connect(fn)
-            row.addWidget(b)
-        row.addStretch(1)
-        self.btn_crop = Pill("  " + t("crop"), "crop", checkable=True)
-        self.btn_crop.clicked.connect(self._toggle_crop)
-        row.addWidget(self.btn_crop)
-        lay.addLayout(row)
+            row.addWidget(b, 1)
+        lay0.addLayout(row)
 
-        self.crop_box = QWidget()
-        cb = QVBoxLayout(self.crop_box)
-        cb.setContentsMargins(0, 0, 0, 0)
+        # En-boy oranı (Fotoğraflar 3 sütunlu oran kutucukları)
+        ar_head = QHBoxLayout()
+        ar_head.addWidget(self._title(t("crop")), 1)
+        self.btn_compare_inline = IconButton("compare", t("compare_tip"), 30, 17, checkable=True)
+        self.btn_compare_inline.setFixedSize(30, 28)
+        self.btn_compare_inline.clicked.connect(self._toggle_compare)
+        self.btn_compare_inline.setVisible(fluent)
+        ar_head.addWidget(self.btn_compare_inline)
+        self.btn_crop = Pill("  " + t("crop"), "crop", checkable=True)
+        self.btn_crop.setFixedHeight(28)
+        self.btn_crop.clicked.connect(self._toggle_crop)
+        ar_head.addWidget(self.btn_crop)
+        lay0.addLayout(ar_head)
+
         grid = QGridLayout()
         grid.setSpacing(6)
         self.ratio_group = QButtonGroup(self)
         for n, (key, val) in enumerate(RATIOS):
-            c = Chip(t("ratio_" + key) if key in ("free", "original") else key)
+            lbl = t("ratio_" + key) if key in ("free", "original") else key
+            c = _RatioTile(lbl, val)
             self.ratio_group.addButton(c)
             c.clicked.connect(lambda _=False, v=val: self._set_ratio(v))
             if key == "free":
                 c.setChecked(True)
             grid.addWidget(c, n // 3, n % 3)
-        cb.addLayout(grid)
-        crow = QHBoxLayout()
-        crow.addStretch(1)
+        lay0.addLayout(grid)
+
+        self.crop_box = QWidget()
+        cb = QHBoxLayout(self.crop_box)
+        cb.setContentsMargins(0, 0, 0, 0)
+        cb.setSpacing(6)
+        cb.addStretch(1)
         b_cancel = QPushButton(t("cancel"))
         b_cancel.setObjectName("Flat")
         b_cancel.clicked.connect(lambda: self._end_crop(False))
         b_apply = QPushButton(t("apply"))
         b_apply.setObjectName("Accent")
         b_apply.clicked.connect(lambda: self._end_crop(True))
-        crow.addWidget(b_cancel)
-        crow.addWidget(b_apply)
-        cb.addLayout(crow)
+        cb.addWidget(b_cancel)
+        cb.addWidget(b_apply)
         self.crop_box.hide()
-        lay.addWidget(self.crop_box)
-        lay.addWidget(Divider())
+        lay0.addWidget(self.crop_box)
+        lay0.addWidget(Divider())
 
-        # Yapay zekâ araçları: büyütme (Real-ESRGAN) ve nesne silme (LaMa)
-        lay.addWidget(self._title(t("ai_tools")))
-        arow = QHBoxLayout()
-        arow.setSpacing(6)
-        self.btn_up2 = Pill("  " + t("upscale_n", n=2), "auto_fix")
-        self.btn_up4 = Pill(t("upscale_n", n=4))
-        self.btn_up2.setToolTip(t("upscale_tip"))
-        self.btn_up4.setToolTip(t("upscale_tip"))
-        self.btn_up2.clicked.connect(lambda: self._upscale(2))
-        self.btn_up4.clicked.connect(lambda: self._upscale(4))
+        # Boyutlandır
+        lay0.addWidget(self._title(t("resize")))
+        rrow = QHBoxLayout()
+        self.sp_w = QSpinBox()
+        self.sp_h = QSpinBox()
+        for sp in (self.sp_w, self.sp_h):
+            sp.setRange(1, 30000)
+            sp.setFixedWidth(92)
+        self.chk_lock = SwitchCheckBox(t("keep_ratio"))
+        self.chk_lock.setChecked(True)
+        rrow.addWidget(self.sp_w)
+        rrow.addWidget(QLabel("×"))
+        rrow.addWidget(self.sp_h)
+        rrow.addStretch(1)
+        lay0.addLayout(rrow)
+        lay0.addWidget(self.chk_lock)
+        prow = QHBoxLayout()
+        prow.setSpacing(6)
+        for pct in (25, 50, 75, 100):
+            c = Chip(f"%{pct}", checkable=False)
+            c.clicked.connect(lambda _=False, p=pct: self._resize_pct(p))
+            prow.addWidget(c)
+        prow.addStretch(1)
+        lay0.addLayout(prow)
+        self.sp_w.valueChanged.connect(lambda v: self._resize_changed("w", v))
+        self.sp_h.valueChanged.connect(lambda v: self._resize_changed("h", v))
+        lay0.addStretch(1)
+
+        # ---------------- Sekme 1: Ayarlar (Parlaklık, Kontrast, ...)
+        lay1 = _make_page()
+        self.sliders = {}
+        for key, lo, hi in (("brightness", -100, 100), ("contrast", -100, 100), ("saturation", -100, 100),
+                            ("warmth", -100, 100), ("sharpness", -100, 100), ("blur", 0, 100), ("vignette", 0, 100)):
+            s = _Slider(t(key), lo, hi, lambda v, k=key: self._set(k, v), self._push)
+            self.sliders[key] = s
+            lay1.addWidget(s)
+        lay1.addStretch(1)
+
+        # ---------------- Sekme 2: Yapay zekâ / Onar (Fotoğraflar tarzı açılır kartlar)
+        lay2 = _make_page()
+
+        # Kart 1: Nesne sil (fırça boyutu sürgüsü her zaman görünür, Fotoğraflar gibi)
+        card_erase = _ToolCard("brush", t("erase_obj"), t("erase_tip"), expanded=True, parent=self)
+        el = card_erase.body_lay
+        self.sl_brush = _Slider(t("brush_size"), 6, 200, self._brush_size, lambda: None)
+        self.sl_brush.set(int(prefs.get("erase_brush", 40)))
+        el.addWidget(self.sl_brush)
         self.btn_erase = Pill("  " + t("erase_obj"), "brush", checkable=True)
         self.btn_erase.setToolTip(t("erase_tip"))
         self.btn_erase.clicked.connect(self._erase_toggle)
-        for b in (self.btn_up2, self.btn_up4, self.btn_erase):
-            arow.addWidget(b)
-        arow.addStretch(1)
-        lay.addLayout(arow)
+        el.addWidget(self.btn_erase)
         self.erase_box = QWidget()
         eb = QVBoxLayout(self.erase_box)
         eb.setContentsMargins(0, 0, 0, 0)
         eb.setSpacing(6)
-        self.sl_brush = _Slider(t("brush_size"), 6, 200, self._brush_size, lambda: None)
-        self.sl_brush.set(int(prefs.get("erase_brush", 40)))
-        eb.addWidget(self.sl_brush)
         hint = QLabel(t("erase_hint"))
         hint.setObjectName("Secondary")
         hint.setWordWrap(True)
@@ -386,52 +681,15 @@ class ImageEditPanel(QWidget):
         erow.addWidget(self.b_erase_apply)
         eb.addLayout(erow)
         self.erase_box.hide()
-        lay.addWidget(self.erase_box)
-        arow2 = QHBoxLayout()
-        self.lbl_ai = QLabel(t("ai_tools_note"))
-        self.lbl_ai.setObjectName("Secondary")
-        self.lbl_ai.setWordWrap(True)
-        arow2.addWidget(self.lbl_ai, 1)
-        self.b_ai_cancel = QPushButton(t("cancel"))
-        self.b_ai_cancel.setObjectName("Flat")
-        self.b_ai_cancel.clicked.connect(self._ai_cancel)
-        self.b_ai_cancel.hide()
-        arow2.addWidget(self.b_ai_cancel)
-        lay.addLayout(arow2)
-        lay.addWidget(Divider())
+        el.addWidget(self.erase_box)
+        lay2.addWidget(card_erase)
 
-        # Ayarlar
-        lay.addWidget(self._title(t("adjustments")))
-        self.sliders = {}
-        for key, lo, hi in (("brightness", -100, 100), ("contrast", -100, 100), ("saturation", -100, 100),
-                            ("warmth", -100, 100), ("sharpness", -100, 100), ("blur", 0, 100), ("vignette", 0, 100)):
-            s = _Slider(t(key), lo, hi, lambda v, k=key: self._set(k, v), self._push)
-            self.sliders[key] = s
-            lay.addWidget(s)
-        lay.addWidget(Divider())
-
-        # Filtreler
-        lay.addWidget(self._title(t("filters")))
-        fgrid = QGridLayout()
-        fgrid.setSpacing(6)
-        self.filter_group = QButtonGroup(self)
-        self.filter_btns = {}
-        for n, f in enumerate(FILTERS):
-            c = Chip(t("flt_" + f))
-            self.filter_group.addButton(c)
-            c.clicked.connect(lambda _=False, f=f: self._set_filter(f))
-            self.filter_btns[f] = c
-            fgrid.addWidget(c, n // 3, n % 3)
-        self.filter_btns["none"].setChecked(True)
-        lay.addLayout(fgrid)
-        lay.addWidget(Divider())
-
-        # Boyut
-        lay.addWidget(self._title(t("bg_remove")))
+        # Kart 2: Arka planı kaldır
+        card_bg = _ToolCard("auto_fix", t("bg_remove"), t("bg_ai_note"), expanded=True, parent=self)
+        bl = card_bg.body_lay
         self.chk_bg = SwitchCheckBox(t("bg_remove_on"))
         self.chk_bg.toggled.connect(self._bg_toggled)
-        lay.addWidget(self.chk_bg)
-        # Yöntem: yapay zekâ (BiRefNet, nesneyi kendisi bulur) | renk (düz zemin)
+        bl.addWidget(self.chk_bg)
         mrow = QHBoxLayout()
         mrow.setSpacing(6)
         self.bg_mode_group = QButtonGroup(self)
@@ -444,7 +702,7 @@ class ImageEditPanel(QWidget):
             self.bg_mode_btns[m] = c
             mrow.addWidget(c)
         mrow.addStretch(1)
-        lay.addLayout(mrow)
+        bl.addLayout(mrow)
 
         self.bg_ai_box = QWidget()
         ab = QVBoxLayout(self.bg_ai_box)
@@ -454,7 +712,7 @@ class ImageEditPanel(QWidget):
         self.lbl_bgai.setObjectName("Secondary")
         self.lbl_bgai.setWordWrap(True)
         ab.addWidget(self.lbl_bgai)
-        lay.addWidget(self.bg_ai_box)
+        bl.addWidget(self.bg_ai_box)
 
         self.bg_color_box = QWidget()
         lay_c = QVBoxLayout(self.bg_color_box)
@@ -491,44 +749,71 @@ class ImageEditPanel(QWidget):
         note.setObjectName("Secondary")
         note.setWordWrap(True)
         lay_c.addWidget(note)
-        lay.addWidget(self.bg_color_box)
+        bl.addWidget(self.bg_color_box)
         self._bg_color_ui(None)
         self._bg_mode_ui(self._bg_default_mode())
-        lay.addWidget(Divider())
+        lay2.addWidget(card_bg)
 
-        lay.addWidget(self._title(t("resize")))
-        rrow = QHBoxLayout()
-        self.sp_w = QSpinBox()
-        self.sp_h = QSpinBox()
-        for sp in (self.sp_w, self.sp_h):
-            sp.setRange(1, 30000)
-            sp.setFixedWidth(92)
-        self.chk_lock = SwitchCheckBox(t("keep_ratio"))
-        self.chk_lock.setChecked(True)
-        rrow.addWidget(self.sp_w)
-        rrow.addWidget(QLabel("×"))
-        rrow.addWidget(self.sp_h)
-        rrow.addStretch(1)
-        lay.addLayout(rrow)
-        lay.addWidget(self.chk_lock)
-        prow = QHBoxLayout()
-        for pct in (25, 50, 75, 100):
-            c = Chip(f"%{pct}", checkable=False)
-            c.clicked.connect(lambda _=False, p=pct: self._resize_pct(p))
-            prow.addWidget(c)
-        prow.addStretch(1)
-        lay.addLayout(prow)
-        self.sp_w.valueChanged.connect(lambda v: self._resize_changed("w", v))
-        self.sp_h.valueChanged.connect(lambda v: self._resize_changed("h", v))
-        lay.addStretch(1)
+        # Kart 3: Büyütme (Real-ESRGAN)
+        card_up = _ToolCard("hd", t("ai_tools"), t("upscale_tip"), expanded=True, parent=self)
+        ul = card_up.body_lay
+        arow = QHBoxLayout()
+        arow.setSpacing(6)
+        self.btn_up2 = Pill("  " + t("upscale_n", n=2), "auto_fix")
+        self.btn_up4 = Pill(t("upscale_n", n=4))
+        self.btn_up2.setToolTip(t("upscale_tip"))
+        self.btn_up4.setToolTip(t("upscale_tip"))
+        self.btn_up2.clicked.connect(lambda: self._upscale(2))
+        self.btn_up4.clicked.connect(lambda: self._upscale(4))
+        arow.addWidget(self.btn_up2)
+        arow.addWidget(self.btn_up4)
+        arow.addStretch(1)
+        ul.addLayout(arow)
+        arow2 = QHBoxLayout()
+        self.lbl_ai = QLabel(t("ai_tools_note"))
+        self.lbl_ai.setObjectName("Secondary")
+        self.lbl_ai.setWordWrap(True)
+        arow2.addWidget(self.lbl_ai, 1)
+        self.b_ai_cancel = QPushButton(t("cancel"))
+        self.b_ai_cancel.setObjectName("Flat")
+        self.b_ai_cancel.clicked.connect(self._ai_cancel)
+        self.b_ai_cancel.hide()
+        arow2.addWidget(self.b_ai_cancel)
+        ul.addLayout(arow2)
+        lay2.addWidget(card_up)
+        lay2.addStretch(1)
 
-        # Alt butonlar
+        # ---------------- Sekme 3: Filtreler (canlı küçük resimli önizleme ızgarası)
+        lay3 = _make_page()
+        card_flt = _ToolCard("palette", t("filters"), "", expanded=True, parent=self)
+        fgrid = QGridLayout()
+        fgrid.setSpacing(6)
+        self.filter_group = QButtonGroup(self)
+        self.filter_btns = {}
+        for n, f in enumerate(FILTERS):
+            c = _FilterTile(t("flt_" + f))
+            self.filter_group.addButton(c)
+            c.clicked.connect(lambda _=False, f=f: self._set_filter(f))
+            self.filter_btns[f] = c
+            fgrid.addWidget(c, n // 3, n % 3)
+        self.filter_btns["none"].setChecked(True)
+        card_flt.body_lay.addLayout(fgrid)
+        lay3.addWidget(card_flt)
+        lay3.addStretch(1)
+
+        # ---------------- Alt bilgi + biçim / kalite (+ YouTube/Mac kaydet düğmeleri)
+        outer.addWidget(Divider())
+        self.lbl_size = QLabel("")
+        self.lbl_size.setObjectName("Secondary")
+        outer.addWidget(self.lbl_size)
+
         foot = QHBoxLayout()
-        b_reset = QPushButton(t("reset"))
-        b_reset.setObjectName("Flat")
-        b_reset.clicked.connect(self.reset)
-        foot.addWidget(b_reset)
-        foot.addStretch(1)
+        foot.setSpacing(6)
+        self.b_reset = QPushButton(t("reset"))
+        self.b_reset.setObjectName("Flat")
+        self.b_reset.clicked.connect(self.reset)
+        self.b_reset.setVisible(not fluent)
+        foot.addWidget(self.b_reset)
         self.cmb_fmt = QComboBox()
         src_ext = os.path.splitext(self.item.path)[1].lower()
         self.cmb_fmt.addItem(t("keep_format") + (f" ({src_ext.strip('.').upper()})" if image_io.is_writable_ext(src_ext) else ""), None)
@@ -538,7 +823,7 @@ class ImageEditPanel(QWidget):
             self.cmb_fmt.setCurrentIndex(1)
         self.cmb_fmt.setToolTip(t("format"))
         self.cmb_fmt.currentIndexChanged.connect(self._fmt_changed)
-        foot.addWidget(self.cmb_fmt)
+        foot.addWidget(self.cmb_fmt, 1)
         self.cmb_q = QComboBox()
         for q in (100, 95, 92, 85, 75, 60):
             self.cmb_q.addItem(t("quality_n", n=q), q)
@@ -546,7 +831,11 @@ class ImageEditPanel(QWidget):
         self.cmb_q.setToolTip(t("quality"))
         foot.addWidget(self.cmb_q)
         outer.addLayout(foot)
-        foot2 = QHBoxLayout()
+
+        self._foot2_widget = QWidget(card)
+        foot2 = QHBoxLayout(self._foot2_widget)
+        foot2.setContentsMargins(0, 0, 0, 0)
+        foot2.setSpacing(6)
         self.b_saveas = QPushButton(t("save_as"))
         self.b_saveas.setObjectName("Pill")
         self.b_saveas.clicked.connect(self.save_as)
@@ -556,17 +845,26 @@ class ImageEditPanel(QWidget):
         foot2.addStretch(1)
         foot2.addWidget(self.b_saveas)
         foot2.addWidget(self.b_save)
-        outer.addLayout(foot2)
+        self._foot2_widget.setVisible(not fluent)
+        outer.addWidget(self._foot2_widget)
+
+    def _switch_tab(self, idx: int):
+        if idx != 0 and self.cropping:
+            self._end_crop(True)
+        if idx != 2 and self.viewer.brush_mode:
+            self._erase_toggle(False)
+        self.tabs.setCurrentIndex(idx)
 
     def _title(self, text):
         lbl = QLabel(text)
-        lbl.setStyleSheet("font-size: 14px; font-weight: 700;")
+        lbl.setStyleSheet("font-size: 13px; font-weight: 600;")
         return lbl
 
     def _set_enabled(self, on):
         self.body.setEnabled(on)
         self.b_save.setEnabled(on)
         self.b_saveas.setEnabled(on)
+        self.state_changed.emit()
 
     # ---------------------------------------------------------------- yükleme
     def _loaded(self, img):
@@ -580,7 +878,26 @@ class ImageEditPanel(QWidget):
         self._set_enabled(True)
         self._sync_resize_fields()
         self._fmt_changed()
+        self._build_filter_thumbs()
         self._render_preview()
+
+    def _build_filter_thumbs(self):
+        """Her filtre kutucuğu için mevcut görselden canlı küçük resim önizlemesi üretir."""
+        if self.proxy is None:
+            return
+        rgb = self.proxy.convert("RGB")
+        # 120x84 oranına ortadan kırp (temiz karemsi önizleme)
+        tw, th = 120, 84
+        w, h = rgb.size
+        s = max(tw / max(1, w), th / max(1, h))
+        nw, nh = max(tw, int(round(w * s))), max(th, int(round(h * s)))
+        small = rgb.resize((nw, nh), Image.Resampling.BILINEAR)
+        x0, y0 = (nw - tw) // 2, (nh - th) // 2
+        thumb = small.crop((x0, y0, x0 + tw, y0 + th))
+        for f, btn in self.filter_btns.items():
+            if hasattr(btn, "set_preview"):
+                out = _apply_filter(thumb, f)
+                btn.set_preview(QPixmap.fromImage(image_io.pil_to_qimage(out)))
 
     @staticmethod
     def _make_proxy(img):
@@ -822,6 +1139,7 @@ class ImageEditPanel(QWidget):
             self._bg_mode_ui(bg.get("mode", "color"))
         self._fmt_changed()
         self._sync_resize_fields()
+        self.viewer.set_markup_strokes(self.state.get("strokes", []))
 
     def _set(self, key, v):
         self.state[key] = v
@@ -967,12 +1285,15 @@ class ImageEditPanel(QWidget):
             self._erase_toggle(False)
         self.comparing = on
         self.btn_compare.setChecked(on)
+        if hasattr(self, "btn_compare_inline"):
+            self.btn_compare_inline.setChecked(on)
         if on:
             self.viewer.compare_labels = (t("before"), t("after"))
             self.viewer.compare_x = 0.5
             self._render_preview()
         else:
             self.viewer.set_compare(None)
+        self.state_changed.emit()
 
     def _compare_update(self, out):
         """Sol taraf: dosyanın aslı, yalnızca döndürme / çevirme / kırpma uygulanmış (aynı kadraj)."""
@@ -1141,14 +1462,16 @@ class ImageEditPanel(QWidget):
     def _render_preview(self, reset_view=False):
         if self.proxy is None or self.cropping:
             return
-        out = render(self.proxy, self.state)
+        out = render(self.proxy, self.state, skip_strokes=True)
         if self.comparing:
             self._compare_update(out)
         self._bg_ai_ensure()
+        self.viewer.set_markup_strokes(self.state.get("strokes", []))
         self.viewer.set_image(image_io.pil_to_qimage(out), keep_view=not reset_view)
         self.btn_undo.setEnabled(bool(self.history))
         self.btn_redo.setEnabled(bool(self.redo_stack))
         self._sync_resize_fields()
+        self.state_changed.emit()
 
     # ---------------------------------------------------------------- kaydet
     def _target_ext(self):
@@ -1170,10 +1493,49 @@ class ImageEditPanel(QWidget):
         same = self._target_ext() == os.path.splitext(self.item.path)[1].lower()
         self.b_save.setText(t("save") if same else t("convert_save"))
 
+    # ---------------------------------------------------------------- çizim (Markup)
+    def toggle_markup(self, on=None):
+        if not isinstance(on, bool):
+            on = not self.viewer.markup_mode
+        if on:
+            if self.cropping:
+                self._end_crop(True)
+            if self.comparing:
+                self._toggle_compare(False)
+            if self.viewer.brush_mode:
+                self._erase_toggle(False)
+        self.viewer.set_markup_mode(on)
+        self.win.titlebar.set_markup_mode(on)
+        self.state_changed.emit()
+
+    def set_markup_tool(self, tool: str, col: str, size: int, style: str):
+        self.viewer.set_markup_tool(tool, col, size, style)
+
+    def clear_markup(self):
+        if not self.state.get("strokes"):
+            return
+        self._push()
+        self.state["strokes"] = []
+        self.viewer.set_markup_strokes([])
+        self.state_changed.emit()
+
+    def _on_stroke_committed(self, strokes: list):
+        self._push()
+        self.state["strokes"] = copy.deepcopy(strokes)
+        self.btn_undo.setEnabled(bool(self.history))
+        self.btn_redo.setEnabled(bool(self.redo_stack))
+        self.state_changed.emit()
+
     def _leave_crop(self):
         self.cropping = False
         self.viewer.set_crop_mode(False)
-        self.viewer.set_compare(None)            # kapanınca görüntüleyicide karşılaştırma / fırça kalmasın
+        self.viewer.set_compare(None)            # kapanınca görüntüleyicide karşılaştırma / fırça / çizim kalmasın
+        self.viewer.set_markup_mode(False)
+        self.viewer.set_markup_strokes([])
+        try:
+            self.viewer.stroke_committed.disconnect(self._on_stroke_committed)
+        except TypeError:
+            pass
         if self.viewer.brush_mode:
             self.viewer.set_brush_mode(False)
         self._ai_cancel()
@@ -1195,6 +1557,15 @@ class ImageEditPanel(QWidget):
         r = QMessageBox.question(self, t("convert_save"), msg)
         if r == QMessageBox.StandardButton.Yes:
             self._save(target)
+
+    def copy_image(self):
+        """Düzenlenmiş görseli panoya kopyalar."""
+        if self.full is None:
+            return
+        self._end_crop(True)
+        out = render(self.full, self.state, final=True)
+        QApplication.clipboard().setImage(image_io.pil_to_qimage(out))
+        self.win.osd(t("copied"))
 
     def save_as(self):
         self._end_crop(True)
