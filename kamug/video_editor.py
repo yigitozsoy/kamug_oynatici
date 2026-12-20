@@ -4,7 +4,7 @@ import re
 
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QProcess, QRectF, QPointF
 from PyQt6.QtGui import QPainter, QColor, QImage, QTransform, QPen, QPainterPath
-from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QCheckBox,
+from PyQt6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox,
                              QLineEdit, QFileDialog, QProgressBar, QMessageBox, QGridLayout, QSlider,
                              QButtonGroup, QScrollArea, QStackedWidget)
 
@@ -13,7 +13,7 @@ from .config import prefs
 from .i18n import t
 from .image_viewer import ImageViewer
 from .library import fmt_time
-from .widgets import ThemedDialog, Chip, IconButton, Divider
+from .widgets import ThemedDialog, Chip, IconButton, Divider, SwitchCheckBox
 
 FORMATS = [
     # anahtar, etiket, uzantı, video_var
@@ -337,7 +337,7 @@ class VideoEditorDialog(ThemedDialog):
                 rrow.addWidget(w)
             rrow.addStretch(1)
             lay.addLayout(rrow)
-            self.chk_stretch = QCheckBox(t("stretch_169"))
+            self.chk_stretch = SwitchCheckBox(t("stretch_169"))
             self.chk_stretch.toggled.connect(lambda _: (self._show_frame(), self._update_mode()))
             lay.addWidget(self.chk_stretch)
             srow = QHBoxLayout()
@@ -392,14 +392,14 @@ class VideoEditorDialog(ThemedDialog):
         vrow.addWidget(self.sl_vol, 1)
         vrow.addWidget(self.lbl_vol)
         lay.addLayout(vrow)
-        self.chk_mute = QCheckBox(t("remove_audio"))
+        self.chk_mute = SwitchCheckBox(t("remove_audio"))
         self.chk_mute.toggled.connect(self._update_mode)
         if self.is_video:
             lay.addWidget(self.chk_mute)
-        self.chk_fade = QCheckBox(t("fade_in_out"))
+        self.chk_fade = SwitchCheckBox(t("fade_in_out"))
         self.chk_fade.toggled.connect(self._update_mode)
         lay.addWidget(self.chk_fade)
-        self.chk_norm = QCheckBox(t("normalize_audio"))
+        self.chk_norm = SwitchCheckBox(t("normalize_audio"))
         self.chk_norm.setToolTip(t("normalize_audio_tip"))
         self.chk_norm.toggled.connect(self._update_mode)
         lay.addWidget(self.chk_norm)
@@ -435,7 +435,7 @@ class VideoEditorDialog(ThemedDialog):
         self.cmb_q.setCurrentIndex(1)
         qrow.addWidget(self.cmb_q, 1)
         lay.addLayout(qrow)
-        self.chk_fast = QCheckBox(t("fast_copy"))
+        self.chk_fast = SwitchCheckBox(t("fast_copy"))
         self.chk_fast.setChecked(True)
         self.chk_fast.setToolTip(t("fast_copy_tip"))
         self.chk_fast.toggled.connect(self._update_mode)
@@ -926,7 +926,7 @@ class VideoEditorDialog(ThemedDialog):
             return row
 
         # --- yazı
-        chk = QCheckBox(t("wm_add_text"))
+        chk = SwitchCheckBox(t("wm_add_text"))
         chk.setChecked(bool(wm.get("wm_text_on")))
         chk.toggled.connect(lambda v: setp("wm_text_on", v))
         lay.addWidget(chk)
@@ -963,10 +963,10 @@ class VideoEditorDialog(ThemedDialog):
         lay.addLayout(labeled(t("wm_position"), pos_combo("wm_pos")))
         lay.addLayout(labeled(t("wm_opacity"), slider(10, 100, "wm_opacity", lambda v: f"%{v}")))
         row = QHBoxLayout()
-        c1 = QCheckBox(t("wm_shadow"))
+        c1 = SwitchCheckBox(t("wm_shadow"))
         c1.setChecked(bool(wm.get("wm_shadow")))
         c1.toggled.connect(lambda v: setp("wm_shadow", v))
-        c2 = QCheckBox(t("wm_box"))
+        c2 = SwitchCheckBox(t("wm_box"))
         c2.setChecked(bool(wm.get("wm_box")))
         c2.toggled.connect(lambda v: setp("wm_box", v))
         row.addWidget(c1)
@@ -975,7 +975,7 @@ class VideoEditorDialog(ThemedDialog):
         lay.addLayout(row)
 
         # --- logo
-        chk2 = QCheckBox(t("wm_add_logo"))
+        chk2 = SwitchCheckBox(t("wm_add_logo"))
         chk2.setChecked(bool(wm.get("wm_logo_on")))
         chk2.toggled.connect(lambda v: setp("wm_logo_on", v))
         lay.addWidget(chk2)

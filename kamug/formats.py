@@ -22,6 +22,9 @@ IMAGE_EXT = {
     ".svg", ".svgz", ".tga", ".qoi", ".ppm", ".pgm", ".pbm", ".pnm", ".pcx", ".psd", ".dds",
     ".jp2", ".j2k", ".jpf", ".jpx", ".xbm", ".xpm", ".wbmp", ".sgi", ".rgb", ".eps", ".im",
     ".blp", ".ftex", ".msp", ".fits", ".exr", ".hdr",
+    # Fotoğraf makinesi RAW dosyaları (photo_tools.RAW_EXT, rawpy ile)
+    ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".dng", ".raf", ".orf", ".rw2", ".rwl",
+    ".pef", ".ptx", ".srw", ".x3f", ".3fr", ".fff", ".erf", ".kdc", ".dcr", ".mrw", ".mos", ".iiq", ".mef",
 }
 
 # 3D modeller (model_io.py okur)

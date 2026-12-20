@@ -18,7 +18,7 @@ GROUPS = {
                 ["theater", 1], ["fullscreen", 1]],
                ("play",)),
     "infobar": ("info_layout",
-                [["series", 1], ["transcript", 1], ["edit", 1], ["snapshot", 1], ["subtitle", 1], ["download", 1], ["reveal", 1], ["info", 1], ["delete", 1],
+                [["series", 1], ["transcript", 1], ["edit", 1], ["ocr", 0], ["location", 1], ["snapshot", 1], ["subtitle", 1], ["download", 1], ["reveal", 1], ["info", 1], ["delete", 1],
                  ["more", 1]],
                 ()),
 }

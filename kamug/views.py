@@ -309,7 +309,8 @@ class InfoBar(QWidget):
         self.btn_box.setSpacing(8)
         row.addLayout(self.btn_box)
         self.buttons = {}
-        for key, ic in (("series", "tv"), ("transcript", "notes"), ("edit", "cut"), ("snapshot", "camera"), ("subtitle", "subtitles"),
+        for key, ic in (("series", "tv"), ("transcript", "notes"), ("edit", "cut"), ("ocr", "text_scan"), ("location", "place"),
+                        ("snapshot", "camera"), ("subtitle", "subtitles"),
                         ("download", "download"),
                         # "Klasörde göster": klasör + ok (düz klasör simgesi "klasör aç" düğmeleriyle karışıyordu)
                         ("reveal", "drive_file_move"), ("info", "info"), ("delete", "delete")):
@@ -323,6 +324,7 @@ class InfoBar(QWidget):
         self._kind = None
         self._stream = False          # indirmeden izlenen video: dosya düğmeleri yerine "İndir"
         self._series_mode = None      # "series" | "movie" | None — Dizi düğmesi yalnızca o zaman görünür
+        self._has_gps = False         # görselde EXIF konumu varsa "Konum" düğmesi
         self.apply_personalization()
 
     def _widget(self, key):
@@ -354,9 +356,13 @@ class InfoBar(QWidget):
                 ok = ok and kind in ("video", "audio") and bool(prefs.get("transcript_enabled", False))
             elif key == "edit":
                 ok = ok and kind != "model"   # 3D modeller için düzenleyici yok
+            elif key == "ocr":
+                ok = ok and kind == "image"
+            elif key == "location":
+                ok = ok and kind == "image" and self._has_gps
             if key == "download":
                 ok = ok and self._stream
-            elif self._stream and key in ("series", "transcript", "edit", "reveal", "info", "delete"):
+            elif self._stream and key in ("series", "transcript", "edit", "reveal", "info", "delete", "ocr", "location"):
                 ok = False
             self._widget(key).setVisible(ok)
 
@@ -387,6 +393,11 @@ class InfoBar(QWidget):
 
     def set_details(self, item, details=""):
         pass
+
+    def set_location(self, on):
+        if on != self._has_gps:
+            self._has_gps = on
+            self._apply_visibility()
 
     def set_series_mode(self, mode):
         self._series_mode = mode

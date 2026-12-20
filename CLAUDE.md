@@ -332,6 +332,22 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   maske 1024x1024, anahtar dosya + model + döndürme/çevirme/kırpma, önizlemede `_MaskJob` arka planda hesaplar
   (hazır değilse resim olduğu gibi), kaydederken `render(final=True)` hazır maskeyi kullanır. İşlemcide ~14-25 sn.
   DirectML yolu ve indirilen tekerlekten içe aktarma henüz denenmedi (bu oturumda çalıştırma izni çıkmadı).
+- **Ortak ONNX çalıştırıcı (onnx_rt.py, 2026-12-20):** BiRefNet, büyütme ve nesne silme aynı `onnx_rt.Model`'i kullanır
+  (`bg_ai_gpu` DirectML, hata olursa işlemci). Tekerlek Python sürümüne göre `tools\onnxruntime-cpXY`'ye iner (4.3'teki
+  etiketsiz klasör uygunsa taşınır; yerel ve GitHub derlemesi farklı Python kullanabilir). Modeller `models\`.
+  **Büyütme (upscale.py):** Real-ESRGAN genel model (realesr-general, ~5 MB, BSD-3; ağır x4 modeli işlemcide parça başına
+  0,5 sn, çok yavaştı), sabit 128 px parça + 8 px pay, 2x'te parça hemen küçültülür, çıktı ≤ 16000 px.
+  **Nesne silme (inpaint.py):** LaMa (Carve/LaMa-ONNX, 208 MB), boyanan yerin çevresi kare kırpılıp 512'ye; çıktı 0..255.
+  Düzenleyicide `state["base"]` = `self.bases` sırası (`full`/`proxy` özellik): bu işlemler yeni temel görsel ekler,
+  geri al/yinele kapsar; BiRefNet maske anahtarı `src#base`. Fırça maskesi önizleme koordinatında, `_brush_to_base`
+  kırpma/çevirme/döndürmeyi geri alır. Önce/sonra: `viewer.set_compare` (sol = dosyanın aslı, aynı kadraj).
+- **Görüntüleyici araçları (viewer_tools.py, MainWindow karışımı):** O yazıyı kopyala (`image_text.py`: Windows OCR
+  kelime kutuları + zxing-cpp QR; sürükle-seç, Ctrl+A, Esc), H histogram + piksel rengi (`img_histogram`), Z basılı
+  büyüteç (`keyReleaseEvent`, `loupe_zoom`), C ayıklama (P tut / X çöpe / U / 0-5 yıldız; `photo_tools.Ratings` →
+  `ratings.json`, `cull_auto_next`, `cull_reject_trash`), benzer fotoğraflar (`similar_dialog.py`, dHash), EXIF konumu
+  (bilgi çubuğunda `location`, yalnızca GPS varsa), masaüstü arka planı (`SystemParametersInfoW`; testte çağırma).
+  Bilgi çubuğu `ocr` varsayılan gizli. RAW (`photo_tools.RAW_EXT`, rawpy; küçük resim gömülü önizlemeden).
+  rawpy ve zxingcpp `kamug.spec`'te `collect_all`. Gerçek RAW dosyasıyla ve DirectML ile henüz denenmedi.
 - **Kenar okları (‹ ›):** videoda/seste overlay kendisi çizer (`paint_arrow`, tıklama `_arrow_at`); görselde
   `ImageViewer`'ın alt widget'ları (`EdgeArrow`), saydamlık `overlay.controls_opacity` sinyalini izler. 3D'de yok
   (GL penceresi üstünde Qt widget'ı görünmez). Tercih `edge_arrows` (varsayılan açık). İleri/geri artık türe

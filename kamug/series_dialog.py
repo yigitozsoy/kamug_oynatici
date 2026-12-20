@@ -3,7 +3,7 @@ import os
 import subprocess
 
 from PyQt6.QtCore import Qt, QThread, pyqtSignal
-from PyQt6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QCheckBox, QPushButton,
+from PyQt6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QComboBox, QPushButton,
                              QTabWidget, QTableWidget, QTableWidgetItem, QHeaderView, QWidget, QMessageBox,
                              QProgressDialog, QAbstractItemView)
 
@@ -11,7 +11,7 @@ from . import series as ser
 from .config import prefs
 from .i18n import t
 from .library import fmt_time
-from .widgets import ThemedDialog
+from .widgets import ThemedDialog, SwitchCheckBox
 
 
 def _parse_time(text):
@@ -147,7 +147,7 @@ class SeriesDialog(ThemedDialog):
         self.cmb_fmt.currentIndexChanged.connect(self._fmt_changed)
         row.addWidget(self.cmb_fmt)
         v.addLayout(row)
-        self.chk_subs_rename = QCheckBox(t("rename_subs_too"))
+        self.chk_subs_rename = SwitchCheckBox(t("rename_subs_too"))
         self.chk_subs_rename.setChecked(True)
         v.addWidget(self.chk_subs_rename)
         self.tb_rename = self._table(["", t("rename_old"), t("rename_new")])
@@ -261,7 +261,7 @@ class SeriesDialog(ThemedDialog):
         self.lbl_subs = QLabel("")
         self.lbl_subs.setWordWrap(True)
         v.addWidget(self.lbl_subs)
-        chk = QCheckBox(t("subs_auto_load"))
+        chk = SwitchCheckBox(t("subs_auto_load"))
         chk.setChecked(bool(prefs.get("series_subs", True)))
         chk.toggled.connect(lambda on: prefs.set("series_subs", on))
         v.addWidget(chk)
@@ -272,7 +272,7 @@ class SeriesDialog(ThemedDialog):
         desc.setWordWrap(True)
         v.addWidget(desc)
         bar = QHBoxLayout()
-        self.chk_keep = QCheckBox(t("subs_keep_original"))
+        self.chk_keep = SwitchCheckBox(t("subs_keep_original"))
         bar.addWidget(self.chk_keep)
         bar.addStretch(1)
         self.btn_embed = QPushButton(t("subs_embed"))
@@ -397,7 +397,7 @@ class SeriesDialog(ThemedDialog):
         row.addWidget(b)
         row.addStretch(1)
         v.addLayout(row)
-        self.chk_autoskip = QCheckBox(t("intro_auto_skip"))
+        self.chk_autoskip = SwitchCheckBox(t("intro_auto_skip"))
         self.chk_autoskip.toggled.connect(lambda on: ser.store.update(self.series.key, auto_skip=True if on else None))
         v.addWidget(self.chk_autoskip)
         v.addSpacing(8)

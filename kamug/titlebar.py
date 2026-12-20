@@ -338,29 +338,34 @@ class TitleBar(QWidget):
 
     def apply_style(self):
         """YouTube (Windows düğmeleri sağda) ya da Mac görünümü (trafik ışıkları solda, daha alçak çubuk)."""
-        from .theme import mac_style
+        from .theme import mac_style, fluent_style
         from .config import prefs
-        mac = mac_style()
+        fluent = fluent_style()
+        mac = mac_style() or fluent
         # Mac görünümünde de pencere düğmeleri varsayılan olarak Windows'taki gibi sağda
-        lights = mac and prefs.get("window_buttons", "windows") == "mac"
+        lights = mac_style() and prefs.get("window_buttons", "windows") == "mac"
         self.lights.setVisible(lights)
-        h = 46 if mac else self.HEIGHT
+        # Windows 11: Fotoğraflar uygulaması gibi 48 px komut çubuğu, 40x36 düğmeler, pencere düğmeleri tam boy
+        h = 48 if fluent else 46 if mac else self.HEIGHT
         for b in (self.btn_min, self.btn_max, self.btn_close):
             b.setVisible(not lights)
             b.setFixedSize(46, h if mac else 34)
         self.setFixedHeight(h)
-        self._lay.setContentsMargins(16 if mac else 12, 0, 10 if lights else 0, 0)
+        self._lay.setContentsMargins(12 if fluent else 16 if mac else 12, 0, 10 if lights else 0, 0)
         self.left_box.setContentsMargins(0, 0 if mac else 6, 0, 0)
         self.dl_box.setContentsMargins(4, 0 if mac else 6, 0, 0)
         for w in self._tb_widgets.values():
+            if fluent:
+                w.setFixedSize(40, 36)
+                continue
             n = 32 if mac else (36 if w is self.btn_prefs else 40)
             w.setFixedSize(n, n)
 
     def paintEvent(self, e):
         super().paintEvent(e)
-        from .theme import mac_style, side_bg, qcolor
+        from .theme import compact_style, side_bg, qcolor
         side = getattr(self.window(), "right", None)
-        if not mac_style() or side is None or not side.isVisible():
+        if not compact_style() or side is None or not side.isVisible():
             return
         x = side.mapTo(self.window(), side.rect().topLeft()).x() - self.mapTo(self.window(), self.rect().topLeft()).x()
         p = QPainter(self)

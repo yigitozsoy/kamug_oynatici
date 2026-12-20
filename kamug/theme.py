@@ -127,12 +127,22 @@ VARIANTS = {
     "midnight": ("Gece mavisi", "Midnight blue", "dark", {
         "bg": "#0d1117", "bg2": "#111723", "surface": "#1f2733", "surface_hover": "#2d3846", "card": "#161d29",
         "input_bg": "#0b0f16", "input_border": "#2a3442", "text2": "#9aa6b4"}),
+    "mica": ("Mica koyu", "Mica dark", "dark", {
+        "bg": "#202020", "bg2": "#1c1c1c", "surface": "#2d2d2d", "surface_hover": "#383838", "card": "#2c2c2c",
+        "text": "#ffffff", "text2": "#c5c5c5", "text3": "#8b8b8b", "divider": "rgba(255,255,255,0.08)",
+        "input_bg": "#1d1d1d", "input_border": "#3a3a3a", "selected": "rgba(255,255,255,0.09)",
+        "hover": "rgba(255,255,255,0.06)", "pressed": "rgba(255,255,255,0.04)"}),
     "mocha": ("Sıcak koyu", "Mocha", "dark", {
         "bg": "#17130f", "bg2": "#1e1914", "surface": "#2c251e", "surface_hover": "#3d342a", "card": "#241e18",
         "input_bg": "#120f0c", "input_border": "#3a3128", "text2": "#b0a594"}),
     "white": ("Beyaz", "White", "light", {}),
     "light_gray": ("Açık gri", "Light gray", "light", {
         "bg": "#f1f1f3", "bg2": "#e9e9ec", "surface": "#e2e2e6", "surface_hover": "#d5d5da", "card": "#fafafa"}),
+    "mica_light": ("Mica açık", "Mica light", "light", {
+        "bg": "#f3f3f3", "bg2": "#eeeeee", "surface": "#fbfbfb", "surface_hover": "#f5f5f5", "card": "#fbfbfb",
+        "text": "#1b1b1b", "text2": "#5d5d5d", "text3": "#8a8a8a", "divider": "rgba(0,0,0,0.08)",
+        "input_bg": "#ffffff", "input_border": "#e1e1e1", "hover": "rgba(0,0,0,0.04)",
+        "pressed": "rgba(0,0,0,0.025)", "selected": "rgba(0,0,0,0.055)"}),
     "cream": ("Krem", "Cream", "light", {
         "bg": "#faf6ef", "bg2": "#f3eee4", "surface": "#ece5d8", "surface_hover": "#e0d7c6", "card": "#fffdf8",
         "input_bg": "#fffdf8", "text2": "#6b6258"}),
@@ -178,6 +188,8 @@ def color(role: str) -> str:
 def media_bg() -> str:
     """Görsel / 3D görüntüleyicinin zemini: koyu temalarda video gibi siyah (türden türe geçince zemin bir gri
     bir siyah olmasın), açık temalarda temanın ikinci zemini."""
+    if fluent_style():
+        return color("bg2")         # Fotoğraflar uygulaması gibi: görsel pencerenin kendi zemininde
     return "#000000" if is_dark() else color("bg2")
 
 
@@ -222,6 +234,16 @@ def mac_style() -> bool:
     return prefs.get("ui_style", "youtube") == "mac"
 
 
+def fluent_style() -> bool:
+    """Windows 11 görünümü (Microsoft Fotoğraflar / Medya Oynatıcısı gibi)."""
+    return prefs.get("ui_style", "youtube") == "fluent"
+
+
+def compact_style() -> bool:
+    """Mac ve Windows 11 görünümlerinin ortak düzeni: ince üst çubuk, kenara yaslı yan panel, durum çubuğu."""
+    return prefs.get("ui_style", "youtube") in ("mac", "fluent")
+
+
 def _shade(hex_color, amount):
     """#rrggbb rengini açar (amount > 0) ya da koyulaştırır (amount < 0); amount 0..1."""
     from PyQt6.QtGui import QColor
@@ -236,6 +258,8 @@ def _shade(hex_color, amount):
 def side_bg() -> str:
     """Mac görünümünde yan panelin (kenar çubuğu) zemini: pencereden bir ton farklı."""
     c = pal()
+    if fluent_style():          # Windows 11 "katman" rengi: Mica zeminden bir tık açık
+        return _shade(c["bg"], 0.03) if current_name() == "dark" else _shade(c["bg"], 0.6)
     return _shade(c["bg"], 0.07) if current_name() == "dark" else _shade(c["bg"], -0.035)
 
 
@@ -285,9 +309,86 @@ QTabBar::tab:selected {{ background: {c['surface']}; border: none; }}
 """
 
 
+def fluent_stylesheet(c) -> str:
+    """Windows 11 (Fluent): 4 px köşeler, dolgusuz komut düğmeleri, ince çizgiler, kartlar bir ton açık."""
+    dark = current_name() == "dark"
+    side = side_bg()
+    stroke = "rgba(255,255,255,0.07)" if dark else "rgba(0,0,0,0.06)"
+    ctrl = "rgba(255,255,255,0.06)" if dark else "rgba(255,255,255,0.7)"
+    ctrl_hover = "rgba(255,255,255,0.09)" if dark else "rgba(249,249,249,0.5)"
+    ctrl_border = "rgba(255,255,255,0.09)" if dark else "rgba(0,0,0,0.07)"
+    return f"""
+* {{ font-size: 12px; }}
+#TitleBar {{ background: {c['bg']}; }}
+#Wordmark {{ font-size: 13px; font-weight: 600; letter-spacing: 0px; }}
+QToolButton#IconBtn, QPushButton#IconBtn {{ border-radius: 4px; }}
+QToolButton#IconBtn:pressed, QPushButton#IconBtn:pressed {{ background: {c['pressed']}; }}
+#Sidebar {{ background: {side}; border-left: 1px solid {stroke}; }}
+#SectionTitle {{ font-size: 14px; font-weight: 600; }}
+#VideoTitle {{ font-size: 16px; font-weight: 600; }}
+#Secondary {{ font-size: 12px; }}
+#DescBox {{ background: {c['card'] if dark else c['surface']}; border: 1px solid {stroke}; border-radius: 8px; }}
+#SearchBox {{
+    border-radius: 4px; border: 1px solid {ctrl_border}; border-bottom: 1px solid {c['text3']};
+    padding: 0px 10px; font-size: 12px; background: {ctrl};
+}}
+#SearchBox:focus {{ border-bottom: 2px solid {accent()}; background: {c['input_bg']}; }}
+QToolButton#SearchBtn {{ border-radius: 4px; background: transparent; border: none; }}
+QPushButton#Chip {{
+    border-radius: 4px; padding: 4px 11px; font-size: 12px; font-weight: 400;
+    background: {ctrl}; border: 1px solid {ctrl_border};
+}}
+QPushButton#Chip:hover {{ background: {ctrl_hover}; }}
+QPushButton#Chip:checked {{ background: {c['selected']}; color: {c['text']}; font-weight: 600; }}
+#StatusBar {{ background: {c['bg']}; border-top: 1px solid {stroke}; }}
+QLabel#StatusText {{ color: {c['text2']}; font-size: 12px; }}
+#InfoBar QPushButton#Pill {{ background: transparent; border: none; }}
+#InfoBar QPushButton#Pill:hover {{ background: {c['hover']}; }}
+#InfoBar QPushButton#Pill:pressed {{ background: {c['pressed']}; }}
+QPushButton#Pill {{
+    border-radius: 4px; padding: 0px 11px; height: 32px; font-size: 12px; font-weight: 400;
+    background: {ctrl}; border: 1px solid {ctrl_border};
+}}
+QPushButton#Pill:hover {{ background: {ctrl_hover}; }}
+QPushButton#Primary, QPushButton#Accent {{
+    border-radius: 4px; padding: 0px 14px; height: 32px; font-size: 12px; font-weight: 600;
+}}
+QPushButton#Flat {{ border-radius: 4px; height: 32px; font-weight: 400; }}
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox {{
+    border-radius: 4px; padding: 4px 9px; background: {ctrl}; border: 1px solid {ctrl_border};
+    border-bottom: 1px solid {c['text3']};
+}}
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus {{
+    border-bottom: 2px solid {accent()}; background: {c['input_bg']};
+}}
+QComboBox:hover {{ background: {ctrl_hover}; }}
+QComboBox QAbstractItemView {{ border-radius: 8px; }}
+QCheckBox::indicator {{ border-radius: 4px; border: 1px solid {c['text3']}; width: 16px; height: 16px; }}
+QCheckBox::indicator:checked {{ background: {accent()}; border-color: {accent()}; }}
+QSlider::groove:horizontal {{ height: 4px; background: {c['text3']}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {accent()}; border-radius: 2px; }}
+QSlider::handle:horizontal {{
+    background: {accent()}; width: 12px; height: 12px; margin: -6px 0; border-radius: 9px;
+    border: 3px solid {c['card']};
+}}
+QMenu {{ border-radius: 8px; padding: 4px 0px; border: 1px solid {stroke}; }}
+QMenu::item {{ padding: 6px 30px 6px 10px; margin: 0px 4px; border-radius: 4px; font-size: 12px; }}
+QMenu::item:selected {{ background: {c['selected']}; }}
+QMenu::separator {{ margin: 4px 0px; }}
+QScrollBar:vertical {{ width: 6px; }}
+QScrollBar::handle:vertical {{ border-radius: 3px; margin: 1px; }}
+QScrollBar:horizontal {{ height: 6px; }}
+QTabBar::tab {{ padding: 6px 12px; font-weight: 400; color: {c['text2']}; border-bottom: 3px solid transparent; }}
+QTabBar::tab:selected {{ color: {c['text']}; font-weight: 600; border-bottom: 3px solid {accent()}; }}
+QProgressBar {{ border-radius: 2px; height: 4px; }}
+QProgressBar::chunk {{ border-radius: 2px; }}
+"""
+
+
 def stylesheet() -> str:
     c = pal()
-    return _base_stylesheet(c) + (mac_stylesheet(c) if mac_style() else "")
+    extra = mac_stylesheet(c) if mac_style() else fluent_stylesheet(c) if fluent_style() else ""
+    return _base_stylesheet(c) + extra
 
 
 def _base_stylesheet(c) -> str:

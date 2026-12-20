@@ -98,7 +98,12 @@ DEFAULTS = {
     "tr_lang": "auto",          # auto | tr | en
     "tr_gpu": False,
     "ocr_engine": "windows",    # windows (hızlı) | vlm (gelişmiş okuma: el yazısı + formüller, ~2,9 GB iner)            # NVIDIA ekran kartıyla hızlandır (CUDA sürümü ayrıca iner)
-    "bg_mode": "ai",            # görsel düzenleyicide arka plan kaldırma yöntemi: ai (BiRefNet) | color
+    "bg_mode": "ai",
+    "img_histogram": False,       # görselde histogram + imlecin altındaki renk (H)
+    "cull_auto_next": True,       # ayıklamada işaretleyince sonrakine geç
+    "cull_reject_trash": True,    # ayıklamada X: Geri Dönüşüm Kutusu'na (kapalıysa yalnızca işaretlenir)
+    "loupe_zoom": 3,              # büyüteç (Z basılı)
+    "erase_brush": 40,            # görsel düzenleyicide arka plan kaldırma yöntemi: ai (BiRefNet) | color
     "bg_ai_model": "best",      # best (~930 MB) | fast (~215 MB), birefnet.MODELS
     "bg_ai_gpu": True,          # DirectML (her marka ekran kartı); olmazsa işlemci
     "yt_cookies": "",           # "" | tarayıcı adı | cookies.txt yolu

@@ -128,6 +128,10 @@ def open_pil(path: str) -> Image.Image:
     ext = os.path.splitext(path)[1].lower()
     if ext in (".svg", ".svgz"):
         return _render_svg(path)
+    from .photo_tools import RAW_EXT
+    if ext in RAW_EXT:                  # Image.open bazılarında yalnızca küçük önizlemeyi okur
+        from .photo_tools import open_raw
+        return open_raw(path)
     if ext in (".heic", ".heif", ".hif", ".avif"):
         _ensure_heif()
     if ext == ".jxl" and _codecs() is not None:
@@ -157,6 +161,11 @@ def load_image(path: str) -> LoadedImage:
     if ext in (".heic", ".heif", ".hif", ".avif"):
         _ensure_heif()
     info = {}
+    from .photo_tools import RAW_EXT
+    if ext in RAW_EXT:
+        img = open_pil(path)
+        return LoadedImage([pil_to_qimage(img)], info={"format": "RAW " + ext.strip(".").upper(), "mode": img.mode,
+                                                         "size": img.size})
     if ext not in (".svg", ".svgz", ".jxl"):
         try:
             img = Image.open(path)
@@ -198,7 +207,11 @@ def load_image(path: str) -> LoadedImage:
 def make_thumbnail(path: str, max_w: int = 320, max_h: int = 180) -> QImage:
     ext = os.path.splitext(path)[1].lower()
     img = None
-    if ext in (".jpg", ".jpeg", ".jpe", ".jfif"):
+    from .photo_tools import RAW_EXT
+    if ext in RAW_EXT:
+        from .photo_tools import raw_thumbnail
+        img = raw_thumbnail(path)
+    elif ext in (".jpg", ".jpeg", ".jpe", ".jfif"):
         try:
             img = Image.open(path)
             img.draft("RGB", (max_w * 2, max_h * 2))

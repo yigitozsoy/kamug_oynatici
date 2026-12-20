@@ -51,6 +51,10 @@ def paint_arrow(p, rect, side, alpha=1.0, hover=False, pressed=False):
     """Yarı saydam koyu daire içinde beyaz ok (‹ / ›)."""
     if alpha <= 0.01:
         return
+    from .theme import fluent_style
+    if fluent_style():
+        _paint_fluent_arrow(p, rect, side, alpha, hover, pressed)
+        return
     p.save()
     p.setPen(Qt.PenStyle.NoPen)
     # zemin ne olursa olsun (siyah video, açık renkli görsel) aynı görünsün: neredeyse opak koyu gri daire
@@ -62,6 +66,29 @@ def paint_arrow(p, rect, side, alpha=1.0, hover=False, pressed=False):
     c = rect.center()
     p.setOpacity(alpha * (1.0 if hover else 0.9))
     p.drawPixmap(QRectF(c.x() - isz / 2, c.y() - isz / 2, isz, isz), pm, QRectF(pm.rect()))
+    p.restore()
+
+
+def _paint_fluent_arrow(p, rect, side, alpha, hover, pressed):
+    """Windows 11 Fotoğraflar oku: kenara yaslı dar, köşeleri 4 px dikdörtgen içinde küçük dolu üçgen."""
+    from PyQt6.QtGui import QPolygonF
+    p.save()
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    w = 22.0
+    x = rect.left() if side == "prev" else rect.right() - w
+    r = QRectF(x, rect.top(), w, rect.height())
+    shade = 52 if pressed else 60 if hover else 44
+    path = QPainterPath()
+    path.addRoundedRect(r, 4, 4)
+    p.fillPath(path, QColor(shade, shade, shade, int(235 * alpha)))
+    p.setPen(QPen(QColor(255, 255, 255, int(22 * alpha)), 1))
+    p.drawPath(path)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(QColor(255, 255, 255, int((255 if hover else 220) * alpha)))
+    c = r.center()
+    k = 3.5 if side == "next" else -3.5          # üçgenin ucu sağa ya da sola
+    p.drawPolygon(QPolygonF([QPointF(c.x() + k, c.y()), QPointF(c.x() - k, c.y() - 5),
+                             QPointF(c.x() - k, c.y() + 5)]))
     p.restore()
 
 
@@ -961,7 +988,19 @@ class PlayerOverlay(QWidget):
         # Fare olaylarını yakalamak için neredeyse görünmez taban
         p.fillRect(self.rect(), QColor(0, 0, 0, 1))
         a = self._ctrl_opacity
-        if a > 0.01 and self.controls.isVisible():
+        from .theme import fluent_style
+        if a > 0.01 and self.controls.isVisible() and fluent_style() and not self.pip:
+            # Windows 11 Medya Oynatıcısı gibi: karartma geçişi yerine yüzen, köşeleri yuvarlak koyu kontrol çubuğu
+            cr = QRectF(self.controls.geometry()).adjusted(8, 2, -8, -8)
+            path = QPainterPath()
+            path.addRoundedRect(cr, 8, 8)
+            p.save()
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            p.fillPath(path, QColor(28, 28, 28, int(225 * a)))
+            p.setPen(QPen(QColor(255, 255, 255, int(20 * a)), 1))
+            p.drawPath(path)
+            p.restore()
+        elif a > 0.01 and self.controls.isVisible():
             gh = min(h, 170 if not self.pip else 110)
             g = QLinearGradient(0, h - gh, 0, h)
             g.setColorAt(0.0, QColor(0, 0, 0, 0))

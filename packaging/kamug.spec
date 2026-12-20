@@ -15,7 +15,8 @@ hiddenimports = [
     # BiRefNet için ilk kullanımda inen onnxruntime (tools\onnxruntime) bu standart modülleri içe aktarır
     "socket", "pickle", "datetime", "textwrap", "sysconfig", "inspect", "dis", "ast", "tokenize", "annotationlib",
 ]
-for pkg in ("imageio_ffmpeg", "pillow_heif"):
+# rawpy: RAW fotoğraflar (LibRaw DLL'leri), zxingcpp: QR / barkod okuma
+for pkg in ("imageio_ffmpeg", "pillow_heif", "rawpy", "zxingcpp"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

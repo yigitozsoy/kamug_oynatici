@@ -5,15 +5,17 @@ import os
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from PyQt6.QtCore import Qt, pyqtSignal, QTimer, QRectF, QThread
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QSlider, QPushButton, QScrollArea,
-                             QSpinBox, QCheckBox, QFileDialog, QMessageBox, QGridLayout, QComboBox, QButtonGroup)
+                             QSpinBox, QFileDialog, QMessageBox, QGridLayout, QComboBox, QButtonGroup)
 
 from . import image_io, thumbs
 from .config import prefs
 from .i18n import t
-from .widgets import IconButton, Chip, Pill, Divider
+from .widgets import IconButton, Chip, Pill, Divider, SwitchCheckBox
 
 DEFAULT_STATE = dict(rot=0, flip_h=False, flip_v=False, crop=None, brightness=0, contrast=0, saturation=0,
-                     sharpness=0, warmth=0, blur=0, vignette=0, filter="none", resize=None, bg=None)
+                     sharpness=0, warmth=0, blur=0, vignette=0, filter="none", resize=None, bg=None, base=0)
+# base: düzenleyicinin temel görsel listesindeki sıra (0 = dosyanın kendisi). Büyütme ve nesne silme yeni bir temel
+# görsel üretir, durum yalnızca sırasını tutar; böylece geri al / yinele bu işlemleri de kapsar.
 
 FILTERS = ["none", "bw", "sepia", "vivid", "warm", "cool", "vintage", "dramatic", "invert", "fade"]
 RATIOS = [("free", None), ("original", "orig"), ("1:1", 1.0), ("4:3", 4 / 3), ("3:2", 3 / 2), ("16:9", 16 / 9),
@@ -46,7 +48,7 @@ def render(img: Image.Image, st: dict, skip_crop=False, final=False) -> Image.Im
             # BiRefNet: maske önizlemede arka planda hesaplanır (hazır değilse resim olduğu gibi kalır),
             # kaydederken hazır değilse burada hesaplanır
             from . import birefnet
-            key = birefnet.mask_key(b.get("src"), st)
+            key = birefnet.mask_key(f'{b.get("src")}#{st.get("base", 0)}', st)
             m = birefnet.cached(key)
             if m is None and final:
                 m = birefnet.compute(img, key)
@@ -171,6 +173,34 @@ class _MaskJob(QThread):
         self.done.emit(self.key)
 
 
+class _AiJob(QThread):
+    """Önce eksik model / çalışma zamanını indirir, sonra fn(progress, cancelled) çalıştırır."""
+    progress = pyqtSignal(str)
+    done = pyqtSignal(object)
+    failed = pyqtSignal(str)
+
+    def __init__(self, module, fn, parent=None):
+        super().__init__(parent)
+        self.module, self.fn, self.cancel = module, fn, False
+
+    def run(self):
+        try:
+            if self.module.download_mb():
+                def dl(name, a, b):
+                    self.progress.emit(t("tr_downloading", name=name, a=f"{a / 1048576:.0f}",
+                                         b=f"{b / 1048576:.0f}" if b else "?"))
+                self.module.download_all(dl, lambda: self.cancel)
+            res = self.fn(self.progress.emit, lambda: self.cancel)
+            if self.cancel:
+                self.failed.emit("cancelled")
+            else:
+                self.done.emit(res)
+        except InterruptedError:
+            self.failed.emit("cancelled")
+        except Exception as e:      # noqa: BLE001
+            self.failed.emit(str(e) or e.__class__.__name__)
+
+
 class _Slider(QWidget):
     def __init__(self, label, lo, hi, on_change, on_press):
         super().__init__()
@@ -215,9 +245,10 @@ class ImageEditPanel(QWidget):
         self.state = copy.deepcopy(DEFAULT_STATE)
         self.history = []
         self.redo_stack = []
-        self.full = None
-        self.proxy = None
+        self.bases = []              # [(tam görsel, önizleme görseli)]; state["base"] sırası
         self.cropping = False
+        self.comparing = False
+        self._ai_job = None
         self._saving = False
         self._build()
         # Düzenleyici hangi yoldan kapanırsa kapansın (kaydet, kapat, hata) kırpma çerçevesi görüntüleyicide kalmasın
@@ -244,7 +275,10 @@ class ImageEditPanel(QWidget):
         self.btn_redo.clicked.connect(self.redo)
         btn_close = IconButton("close", t("close"), 36, 20)
         btn_close.clicked.connect(self.request_close)
-        for b in (self.btn_undo, self.btn_redo, btn_close):
+        # Önce / sonra: görüntüleyicide kaydırılan çizgi, solda dosyanın aslı
+        self.btn_compare = IconButton("compare", t("compare_tip"), 36, 20, checkable=True)
+        self.btn_compare.clicked.connect(self._toggle_compare)
+        for b in (self.btn_compare, self.btn_undo, self.btn_redo, btn_close):
             head.addWidget(b)
         outer.addLayout(head)
         self.lbl_size = QLabel("")
@@ -308,6 +342,64 @@ class ImageEditPanel(QWidget):
         lay.addWidget(self.crop_box)
         lay.addWidget(Divider())
 
+        # Yapay zekâ araçları: büyütme (Real-ESRGAN) ve nesne silme (LaMa)
+        lay.addWidget(self._title(t("ai_tools")))
+        arow = QHBoxLayout()
+        arow.setSpacing(6)
+        self.btn_up2 = Pill("  " + t("upscale_n", n=2), "auto_fix")
+        self.btn_up4 = Pill(t("upscale_n", n=4))
+        self.btn_up2.setToolTip(t("upscale_tip"))
+        self.btn_up4.setToolTip(t("upscale_tip"))
+        self.btn_up2.clicked.connect(lambda: self._upscale(2))
+        self.btn_up4.clicked.connect(lambda: self._upscale(4))
+        self.btn_erase = Pill("  " + t("erase_obj"), "brush", checkable=True)
+        self.btn_erase.setToolTip(t("erase_tip"))
+        self.btn_erase.clicked.connect(self._erase_toggle)
+        for b in (self.btn_up2, self.btn_up4, self.btn_erase):
+            arow.addWidget(b)
+        arow.addStretch(1)
+        lay.addLayout(arow)
+        self.erase_box = QWidget()
+        eb = QVBoxLayout(self.erase_box)
+        eb.setContentsMargins(0, 0, 0, 0)
+        eb.setSpacing(6)
+        self.sl_brush = _Slider(t("brush_size"), 6, 200, self._brush_size, lambda: None)
+        self.sl_brush.set(int(prefs.get("erase_brush", 40)))
+        eb.addWidget(self.sl_brush)
+        hint = QLabel(t("erase_hint"))
+        hint.setObjectName("Secondary")
+        hint.setWordWrap(True)
+        eb.addWidget(hint)
+        erow = QHBoxLayout()
+        b_clear = QPushButton(t("erase_clear"))
+        b_clear.setObjectName("Flat")
+        b_clear.clicked.connect(lambda: self.viewer.clear_brush())
+        b_done = QPushButton(t("close"))
+        b_done.setObjectName("Flat")
+        b_done.clicked.connect(lambda: self._erase_toggle(False))
+        self.b_erase_apply = QPushButton(t("erase_apply"))
+        self.b_erase_apply.setObjectName("Accent")
+        self.b_erase_apply.clicked.connect(self._erase_apply)
+        erow.addWidget(b_clear)
+        erow.addStretch(1)
+        erow.addWidget(b_done)
+        erow.addWidget(self.b_erase_apply)
+        eb.addLayout(erow)
+        self.erase_box.hide()
+        lay.addWidget(self.erase_box)
+        arow2 = QHBoxLayout()
+        self.lbl_ai = QLabel(t("ai_tools_note"))
+        self.lbl_ai.setObjectName("Secondary")
+        self.lbl_ai.setWordWrap(True)
+        arow2.addWidget(self.lbl_ai, 1)
+        self.b_ai_cancel = QPushButton(t("cancel"))
+        self.b_ai_cancel.setObjectName("Flat")
+        self.b_ai_cancel.clicked.connect(self._ai_cancel)
+        self.b_ai_cancel.hide()
+        arow2.addWidget(self.b_ai_cancel)
+        lay.addLayout(arow2)
+        lay.addWidget(Divider())
+
         # Ayarlar
         lay.addWidget(self._title(t("adjustments")))
         self.sliders = {}
@@ -336,7 +428,7 @@ class ImageEditPanel(QWidget):
 
         # Boyut
         lay.addWidget(self._title(t("bg_remove")))
-        self.chk_bg = QCheckBox(t("bg_remove_on"))
+        self.chk_bg = SwitchCheckBox(t("bg_remove_on"))
         self.chk_bg.toggled.connect(self._bg_toggled)
         lay.addWidget(self.chk_bg)
         # Yöntem: yapay zekâ (BiRefNet, nesneyi kendisi bulur) | renk (düz zemin)
@@ -390,7 +482,7 @@ class ImageEditPanel(QWidget):
         self.sl_bgfe = _Slider(t("bg_feather"), 0, 30, lambda v: self._bg_set(feather=v), self._push)
         self.sl_bgfe.set(6)
         lay_c.addWidget(self.sl_bgfe)
-        self.chk_bgedge = QCheckBox(t("bg_edge_only"))
+        self.chk_bgedge = SwitchCheckBox(t("bg_edge_only"))
         self.chk_bgedge.setChecked(True)
         self.chk_bgedge.setToolTip(t("bg_edge_only_tip"))
         self.chk_bgedge.toggled.connect(lambda v: self._bg_set(edge=v))
@@ -411,7 +503,7 @@ class ImageEditPanel(QWidget):
         for sp in (self.sp_w, self.sp_h):
             sp.setRange(1, 30000)
             sp.setFixedWidth(92)
-        self.chk_lock = QCheckBox(t("keep_ratio"))
+        self.chk_lock = SwitchCheckBox(t("keep_ratio"))
         self.chk_lock.setChecked(True)
         rrow.addWidget(self.sp_w)
         rrow.addWidget(QLabel("×"))
@@ -484,13 +576,34 @@ class ImageEditPanel(QWidget):
             except Exception:
                 pass
         img.load()
-        self.full = img
-        self.proxy = img.copy()
-        self.proxy.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+        self.bases = [(img, self._make_proxy(img))]
         self._set_enabled(True)
         self._sync_resize_fields()
         self._fmt_changed()
         self._render_preview()
+
+    @staticmethod
+    def _make_proxy(img):
+        p = img.copy()
+        p.thumbnail((1800, 1800), Image.Resampling.LANCZOS)
+        return p
+
+    @property
+    def full(self):
+        return self.bases[self.state.get("base", 0)][0] if self.bases else None
+
+    @property
+    def proxy(self):
+        return self.bases[self.state.get("base", 0)][1] if self.bases else None
+
+    def _add_base(self, img):
+        """Yeni temel görsel: ileri yönde (yinelenebilecek) temeller atılır."""
+        cur = self.state.get("base", 0)
+        used = {h.get("base", 0) for h in self.history} | {cur}
+        del self.bases[max(used) + 1:]
+        self.bases.append((img, self._make_proxy(img)))
+        self._push()
+        self.state["base"] = len(self.bases) - 1
 
     def _load_failed(self, msg):
         QMessageBox.warning(self, t("edit_image_title"), t("cannot_open_image") + "\n" + msg)
@@ -507,6 +620,7 @@ class ImageEditPanel(QWidget):
             self.history.pop(0)
 
     def undo(self):
+        self.lbl_ai.setText(t("ai_tools_note"))
         if self.history:
             self.redo_stack.append(copy.deepcopy(self.state))
             self.state = self.history.pop()
@@ -514,6 +628,7 @@ class ImageEditPanel(QWidget):
             self._schedule()
 
     def redo(self):
+        self.lbl_ai.setText(t("ai_tools_note"))
         if self.redo_stack:
             self.history.append(copy.deepcopy(self.state))
             self.state = self.redo_stack.pop()
@@ -599,7 +714,7 @@ class ImageEditPanel(QWidget):
         bg = self.state.get("bg")
         if not bg or bg.get("mode") != "ai" or self.proxy is None:
             return None
-        return birefnet.mask_key(bg.get("src"), self.state)
+        return birefnet.mask_key(f'{bg.get("src")}#{self.state.get("base", 0)}', self.state)
 
     def _bg_ai_ensure(self):
         """Geçerli görünüm için maske yoksa arka planda hesaplatır."""
@@ -753,6 +868,10 @@ class ImageEditPanel(QWidget):
     def _start_crop(self):
         if self.proxy is None:
             return
+        if self.comparing:
+            self._toggle_compare(False)
+        if self.viewer.brush_mode:
+            self._erase_toggle(False)
         self.cropping = True
         self.btn_crop.setChecked(True)
         self.crop_box.show()
@@ -838,6 +957,182 @@ class ImageEditPanel(QWidget):
         self.state["resize"] = None if p == 100 else (rw, rh)
         self._sync_resize_fields()
 
+    # ---------------------------------------------------------------- önce / sonra
+    def _toggle_compare(self, on=None):
+        if not isinstance(on, bool):              # düğmeden clicked(checked) yeni durumu verir
+            on = not self.comparing
+        if on and self.cropping:
+            self._end_crop(True)
+        if on and self.viewer.brush_mode:
+            self._erase_toggle(False)
+        self.comparing = on
+        self.btn_compare.setChecked(on)
+        if on:
+            self.viewer.compare_labels = (t("before"), t("after"))
+            self.viewer.compare_x = 0.5
+            self._render_preview()
+        else:
+            self.viewer.set_compare(None)
+
+    def _compare_update(self, out):
+        """Sol taraf: dosyanın aslı, yalnızca döndürme / çevirme / kırpma uygulanmış (aynı kadraj)."""
+        st = dict(DEFAULT_STATE, rot=self.state["rot"], flip_h=self.state["flip_h"], flip_v=self.state["flip_v"],
+                  crop=self.state["crop"])
+        before = render(self.bases[0][1], st)
+        if before.size != out.size:
+            before = before.resize(out.size, Image.Resampling.LANCZOS)
+        self.viewer.set_compare(image_io.pil_to_qimage(before))
+
+    # ---------------------------------------------------------------- yapay zekâ araçları
+    def _ai_busy(self):
+        return self._ai_job is not None and self._ai_job.isRunning()
+
+    def _ai_confirm(self, module, title):
+        mb = module.download_mb()
+        if not mb:
+            return True
+        r = QMessageBox.question(self, title, t("ai_download_q", mb=mb))
+        return r == QMessageBox.StandardButton.Yes
+
+    def _ai_start(self, module, fn, on_done, working):
+        """module: indirilecek dosyaları olan modül (upscale / inpaint); fn(progress, cancelled) → PIL görseli."""
+        job = _AiJob(module, fn)
+        self._ai_job = job
+        _jobs.add(job)
+        job.finished.connect(lambda j=job: _jobs.discard(j))
+        job.progress.connect(self.lbl_ai.setText)
+        job.done.connect(on_done)
+        job.failed.connect(self._ai_failed)
+        self.lbl_ai.setText(working)
+        self.b_ai_cancel.show()
+        for b in (self.btn_up2, self.btn_up4, self.b_erase_apply, self.b_save, self.b_saveas):
+            b.setEnabled(False)
+        job.start()
+
+    def _ai_finish(self):
+        self.b_ai_cancel.hide()
+        for b in (self.btn_up2, self.btn_up4, self.b_erase_apply, self.b_save, self.b_saveas):
+            b.setEnabled(True)
+
+    def _ai_failed(self, msg):
+        self._ai_finish()
+        self.lbl_ai.setText(t("ai_tools_note"))
+        if msg != "cancelled":
+            QMessageBox.warning(self, t("ai_tools"), t("ai_failed") + "\n" + msg)
+
+    def _ai_cancel(self):
+        if self._ai_busy():
+            self._ai_job.cancel = True
+
+    def _upscale(self, factor):
+        from . import upscale
+        if self.full is None or self._ai_busy():
+            return
+        if not self._ai_confirm(upscale, t("upscale_n", n=factor)):
+            return
+        self._end_crop(True)
+        full = self.full
+
+        def fn(progress, cancelled):
+            return upscale.upscale(full, factor, lambda a, b: progress(t("upscale_progress", p=a * 100 // b)),
+                                   cancelled)
+
+        def done(img):
+            self._ai_finish()
+            self._add_base(img)
+            self.state["resize"] = None
+            self.lbl_ai.setText(t("upscale_done", w=img.size[0], h=img.size[1]) + self._ai_device())
+            self._render_preview(reset_view=True)
+        self._ai_start(upscale, fn, done, t("upscale_progress", p=0))
+
+    @staticmethod
+    def _ai_device():
+        from . import onnx_rt
+        if not onnx_rt.last_device:
+            return ""
+        return " · " + t("bg_ai_device_gpu" if onnx_rt.last_device == "gpu" else "bg_ai_device_cpu")
+
+    def _brush_size(self, v):
+        self.viewer.brush_size = v
+        prefs.set("erase_brush", v)
+        self.viewer.update()
+
+    def _erase_toggle(self, on=None):
+        from . import inpaint
+        if not isinstance(on, bool):
+            on = self.btn_erase.isChecked()
+        if on and (self.proxy is None or not self._ai_confirm(inpaint, t("erase_obj"))):
+            on = False
+        if on:
+            self._end_crop(True)
+            if self.comparing:
+                self._toggle_compare(False)
+            self._render_preview()
+            self.viewer.brush_size = self.sl_brush.s.value()
+            self.viewer.set_brush_mode(True)
+        else:
+            self.viewer.set_brush_mode(False)
+        self.btn_erase.setChecked(on)
+        self.erase_box.setVisible(on)
+
+    def _brush_to_base(self):
+        """Görüntüleyicide (döndürülmüş / kırpılmış önizlemede) boyanan maske → temel görsel koordinatları."""
+        import numpy as np
+        q = self.viewer.brush_mask
+        ptr = q.constBits()
+        ptr.setsize(q.sizeInBytes())
+        arr = np.frombuffer(ptr, np.uint8).reshape(q.height(), q.bytesPerLine())[:, :q.width()]
+        m = Image.fromarray(arr.copy(), "L")
+        st = self.state
+        rot = st["rot"] % 360
+        pw, ph = self.proxy.size
+        gw, gh = (pw, ph) if rot in (0, 180) else (ph, pw)
+        box = None
+        if st["crop"]:
+            x0, y0, x1, y1 = st["crop"]
+            box = (int(round(x0 * gw)), int(round(y0 * gh)), int(round(x1 * gw)), int(round(y1 * gh)))
+            if box[2] - box[0] < 2 or box[3] - box[1] < 2:
+                box = None
+        if box:
+            canvas = Image.new("L", (gw, gh), 0)
+            canvas.paste(m.resize((box[2] - box[0], box[3] - box[1]), Image.Resampling.BILINEAR), box[:2])
+            m = canvas
+        else:
+            m = m.resize((gw, gh), Image.Resampling.BILINEAR)
+        if st["flip_v"]:
+            m = m.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        if st["flip_h"]:
+            m = m.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        if rot == 90:
+            m = m.transpose(Image.Transpose.ROTATE_90)
+        elif rot == 180:
+            m = m.transpose(Image.Transpose.ROTATE_180)
+        elif rot == 270:
+            m = m.transpose(Image.Transpose.ROTATE_270)
+        return m.resize(self.full.size, Image.Resampling.BILINEAR)
+
+    def _erase_apply(self):
+        from . import inpaint
+        if self.full is None or self._ai_busy():
+            return
+        if self.viewer.brush_empty():
+            self.win.osd(t("erase_empty"))
+            return
+        mask = self._brush_to_base()
+        full = self.full
+
+        def fn(progress, cancelled):
+            return inpaint.erase(full, mask)
+
+        def done(img):
+            self._ai_finish()
+            self._add_base(img)
+            self.lbl_ai.setText(t("erase_done") + self._ai_device())
+            self._render_preview()
+            if self.btn_erase.isChecked():
+                self.viewer.set_brush_mode(True)        # yeni maske (boyut değişmiş olabilir), silmeye devam
+        self._ai_start(inpaint, fn, done, t("erase_working"))
+
     # ---------------------------------------------------------------- önizleme
     def _schedule(self):
         if not self.cropping:
@@ -847,6 +1142,8 @@ class ImageEditPanel(QWidget):
         if self.proxy is None or self.cropping:
             return
         out = render(self.proxy, self.state)
+        if self.comparing:
+            self._compare_update(out)
         self._bg_ai_ensure()
         self.viewer.set_image(image_io.pil_to_qimage(out), keep_view=not reset_view)
         self.btn_undo.setEnabled(bool(self.history))
@@ -876,6 +1173,10 @@ class ImageEditPanel(QWidget):
     def _leave_crop(self):
         self.cropping = False
         self.viewer.set_crop_mode(False)
+        self.viewer.set_compare(None)            # kapanınca görüntüleyicide karşılaştırma / fırça kalmasın
+        if self.viewer.brush_mode:
+            self.viewer.set_brush_mode(False)
+        self._ai_cancel()
 
     def save_overwrite(self):
         self._end_crop(True)   # açık kırpma çerçevesi, kaydedilen resme uygulanır
@@ -921,12 +1222,13 @@ class ImageEditPanel(QWidget):
         q = self.cmb_q.currentData()
         st = copy.deepcopy(self.state)
         full = self.full
+        orig = self.bases[0][0]
 
         def work():
             out = render(full, st, final=True)
             tmp = path + ".kamug-tmp" + os.path.splitext(path)[1]
             try:
-                image_io.save_pil(out, tmp, quality=q, meta_from=full)
+                image_io.save_pil(out, tmp, quality=q, meta_from=orig)
                 os.replace(tmp, path)
             except Exception:
                 try:
@@ -945,6 +1247,7 @@ class ImageEditPanel(QWidget):
                 # Orijinal güncellendi: düzenlemeyi yeni temel kabul et
                 self.state = copy.deepcopy(DEFAULT_STATE)
                 self.history.clear()
+                self.bases = self.bases[:1]
                 self.closed.emit()
 
         def fail(msg):

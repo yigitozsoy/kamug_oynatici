@@ -35,6 +35,8 @@ SHORTCUTS = [
     ("Ctrl + D", "sc_theme"),
     ("Ctrl + {wheel}", "sc_zoom"),
     ("+ / − / 0 / 1 / R ({image})", "sc_image"),
+    ("O / H / Z ({image})", "sc_image_tools"),
+    ("C · P / X / U / 0 – 5 ({image})", "sc_cull"),
     ("{drag} / {wheel} / 0 / R / W / G / D (3D)", "sc_model"),
     ("1 – 9 (3D)", "sc_model_keys"),
     ("Shift + {wheel} / Shift + ← → (3D)", "sc_model_section"),
@@ -72,6 +74,18 @@ def handle_key(w, e) -> bool:
             return True
         if k in (K.Key_Return, K.Key_Enter) and ep.cropping:
             ep._end_crop(True)
+            return True
+    if ep is None and w.cull_key(k, e.text()):      # ayıklama modu: P / X / U / 0-5
+        return True
+    if image and w.viewer.text_mode:                # yazı modu
+        if k == K.Key_Escape:
+            w.toggle_image_text()
+            return True
+        if ctrl and k == K.Key_A:
+            w.copy_all_text()
+            return True
+        if ctrl and k == K.Key_C and w.viewer.text_sel:
+            w._text_copied(w.viewer.selected_text())
             return True
     if k == K.Key_F1:
         from .dialogs import ShortcutsDialog
@@ -208,6 +222,15 @@ def handle_key(w, e) -> bool:
             v.rotate_view(-90 if shift else 90)
         elif k in (K.Key_Space, K.Key_K):
             w.toggle_slideshow()
+        elif k == K.Key_O and not ctrl:
+            w.toggle_image_text()
+        elif k == K.Key_H and not ctrl:
+            w.toggle_histogram()
+        elif k == K.Key_C and not ctrl and ep is None:
+            w.toggle_cull()
+        elif k == K.Key_Z and not ctrl:
+            if not e.isAutoRepeat():
+                w.set_loupe(True)
         elif k == K.Key_Home:
             items = [i for i in w.lib.items if i.is_image]
             if items:

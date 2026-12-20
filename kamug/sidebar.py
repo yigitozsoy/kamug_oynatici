@@ -10,7 +10,7 @@ from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QListVie
 from . import icons
 from .i18n import t
 from .library import fmt_time, human_size
-from .theme import theme, color, qcolor, accent, current_name, mac_style
+from .theme import theme, color, qcolor, accent, current_name, mac_style, fluent_style, compact_style
 from .widgets import IconButton, Chip
 
 THUMB_SIZES = {"small": (120, 68), "normal": (168, 94), "large": (212, 119)}
@@ -110,7 +110,7 @@ class MediaDelegate(QStyledItemDelegate):
         if is_cur or hovered:
             bg = qcolor("selected" if is_cur else "hover")
             path = QPainterPath()
-            rad = 7 if mac_style() else 10
+            rad = 4 if fluent_style() else 7 if mac_style() else 10
             path.addRoundedRect(QRectF(r.adjusted(2, 1, -2, -1)), rad, rad)
             p.fillPath(path, bg)
 
@@ -331,7 +331,7 @@ class Sidebar(QWidget):
         theme.changed.connect(lambda _: self.view.viewport().update())
 
     def _apply_style(self):
-        mac = mac_style()
+        mac = compact_style()
         self._chip_lay.setContentsMargins(*((2, 2, 2, 2) if mac else (0, 0, 0, 0)))
         self._chip_lay.setSpacing(1 if mac else 8)
         self.layout().setContentsMargins(*((8, 8, 10, 0) if mac else (4, 0, 8, 0)))

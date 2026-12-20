@@ -15,11 +15,12 @@ from .config import prefs, positions, sync_store
 from .formats import SUBTITLE_EXT, ext_of, dialog_filter, is_media
 from .i18n import t
 from .image_viewer import ImageViewer
+from .viewer_tools import ViewerToolsMixin
 from .library import Library, fmt_time
 from .overlay import PlayerOverlay, EdgeArrow, arrow_rects
 from .popup_menu import MenuPopup
 from .sidebar import Sidebar
-from .theme import theme, current_name, mac_style
+from .theme import theme, current_name, compact_style
 from .titlebar import TitleBar
 from .views import HomeView, AudioView, InfoBar
 from . import vlc_engine
@@ -159,7 +160,7 @@ class EdgeResizer(QObject):
             self._override = False
 
 
-class MainWindow(QMainWindow):
+class MainWindow(ViewerToolsMixin, QMainWindow):
     def __init__(self, paths=None, start_ms=None, hidden=False):
         """hidden: arka planda hazır bekleme için görünmeden başla (kamug.exe --background)."""
         self._start_hidden = hidden
@@ -418,6 +419,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_filter_visual(self.lib.filter)
         self.sidebar.set_sort(self.lib.sort)
         self.right.addWidget(self.sidebar)
+        self._vt_init()             # görüntüleyici araçları (yazı, histogram, ayıklama…)
         self.body_lay.addWidget(self.right)
         # Mac görünümü: pencerenin en altında ince durum çubuğu (Tercihler › Görünüm'den kapatılabilir)
         from .statusbar import StatusBar
@@ -486,7 +488,7 @@ class MainWindow(QMainWindow):
         self.info.setVisible(has_media and not self._theater and not immersive and bool(lp.get("show_infobar")))
         self.titlebar.set_sidebar_checked(show_side)
         self.titlebar.update()
-        self.statusbar.setVisible(mac_style() and bool(prefs.get("status_bar", True)) and not immersive
+        self.statusbar.setVisible(compact_style() and bool(prefs.get("status_bar", True)) and not immersive
                                   and not self._theater and (has_media or bool(self.lib.folder)))
         self.statusbar.refresh()
         if immersive:
@@ -495,7 +497,7 @@ class MainWindow(QMainWindow):
         elif self._theater:
             self.body_lay.setContentsMargins(0, 0, 0, 0)
             self.main_lay.setContentsMargins(0, 0, 0, 0)
-        elif mac_style():
+        elif compact_style():
             # Mac: yan panel kenara yaslı tam boy kenar çubuğu, video kendi boşluğunda
             m = 16 if has_media else 0
             side_m = 0 if show_side else m
@@ -588,6 +590,7 @@ class MainWindow(QMainWindow):
                 QTimer.singleShot(0, self._apply_video_zoom)
         elif obj is self.viewer and ev.type() == QEvent.Type.Resize:
             self._sync_image_arrows()
+            self._vt_place()
         return super().eventFilter(obj, ev)
 
     # ---------------------------------------------------------------- kenar okları
@@ -948,6 +951,7 @@ class MainWindow(QMainWindow):
         self._update_counter()
         self._update_edge_arrows()
         self._apply_layout()
+        self._vt_item_changed(item)
 
     def _engine_load(self, item, start_ms):
         if item.is_stream:       # internetten: tarayıcı kimliği + ayrı ses akışı seçenekleriyle
@@ -1210,6 +1214,7 @@ class MainWindow(QMainWindow):
 
     def _show_loaded(self, item, res):
         self.viewer.set_frames(res.frames, res.durations)
+        self._vt_image_shown()
         if res.frames and not item.width:
             w, h = res.info.get("size", (res.first.width(), res.first.height()))
             item.width, item.height = w, h
@@ -2229,8 +2234,25 @@ class MainWindow(QMainWindow):
         m.addAction(t("slideshow"), self.toggle_slideshow)
         m.addAction(t("rotate"), lambda: self.viewer.rotate_view(90))
         m.addAction(t("copy_image"), lambda: QApplication.clipboard().setImage(self.viewer.image()))
+        if self.viewer.text_mode:
+            m.addAction(t("ocr_copy_all") + "\tCtrl+A", self.copy_all_text)
+            m.addAction(t("ocr_exit") + "\tEsc", self.toggle_image_text)
+        else:
+            m.addAction(t("act_ocr") + "\tO", self.toggle_image_text)
         if self.viewer.has_alpha():
             self._add_alpha_bg_menu(m)
+        m.addSeparator()
+        a = m.addAction(t("histogram") + "\tH", self.toggle_histogram)
+        a.setCheckable(True)
+        a.setChecked(bool(prefs.get("img_histogram", False)))
+        a = m.addAction(t("cull_mode") + "\tC", self.toggle_cull)
+        a.setCheckable(True)
+        a.setChecked(self._cull)
+        m.addAction(t("loupe_menu") + "\tZ", lambda: self.osd(t("loupe_hint")))
+        m.addAction(t("sim_title") + "…", self.find_similar)
+        if self._gps is not None:
+            m.addAction(t("act_location"), self.open_location)
+        m.addAction(t("wallpaper"), self.set_as_wallpaper)
         m.addSeparator()
         m.addAction(t("act_info"), self.show_info)
         m.addAction(t("act_reveal"), lambda: self.reveal(self.current))
@@ -2275,6 +2297,10 @@ class MainWindow(QMainWindow):
             self.open_link_dialog(self.current.path)
         elif key == "info":
             self.show_info()
+        elif key == "ocr":
+            self.toggle_image_text()
+        elif key == "location":
+            self.open_location()
         elif key == "delete" and self.current is not None:
             self.trash_item(self.current)
         elif key == "more":
@@ -2318,10 +2344,10 @@ class MainWindow(QMainWindow):
         if item is self.current and new_item:
             self.load_item(new_item, start_ms=pos if playing else None)
 
-    def trash_item(self, item):
+    def trash_item(self, item, confirm=True):
         if item is None or item.is_stream:
             return
-        if lp.get("confirm_delete"):
+        if confirm and lp.get("confirm_delete"):
             r = QMessageBox.question(self, t("move_to_trash"), t("confirm_trash", name=item.name))
             if r != QMessageBox.StandardButton.Yes:
                 return
@@ -2338,6 +2364,7 @@ class MainWindow(QMainWindow):
             return
         self._image_cache.pop(item.path, None)
         self._model_cache.pop(item.path, None)
+        self.trash_hook(item)
         self.lib.remove(item)
         self._refresh_sidebar()
         if is_cur:
@@ -2779,6 +2806,12 @@ class MainWindow(QMainWindow):
         return True
 
     # ================================================================== klavye
+    def keyReleaseEvent(self, e):
+        if e.key() == Qt.Key.Key_Z and not e.isAutoRepeat() and self.viewer.loupe:
+            self.set_loupe(False)
+            return
+        super().keyReleaseEvent(e)
+
     def keyPressEvent(self, e):
         if self.focusWidget() is self.titlebar.search:
             if e.key() == Qt.Key.Key_Escape:

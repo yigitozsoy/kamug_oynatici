@@ -376,7 +376,7 @@ def _birefnet():
     from kamug import birefnet
     src = image_io.open_pil(M("white_bg.jpg"))
     st = dict(DEFAULT_STATE, rot=90, bg={"mode": "ai", "src": "x.jpg"})
-    key = birefnet.mask_key("x.jpg", st)
+    key = birefnet.mask_key("x.jpg#0", st)          # "#0": düzenleyicinin temel görsel sırası
     assert render(src, st).mode != "RGBA", "maske yokken önizleme değişmemeli"
     m = Image.new("L", (birefnet.SIZE, birefnet.SIZE), 0)
     m.paste(255, (256, 256, 768, 768))
@@ -384,8 +384,36 @@ def _birefnet():
     r = render(src, st, final=True)
     a = np.asarray(r.getchannel("A"))
     assert r.mode == "RGBA" and a[2, 2] == 0 and a[a.shape[0] // 2, a.shape[1] // 2] == 255
-    assert birefnet.cached(birefnet.mask_key("x.jpg", dict(st, rot=0))) is None   # döndürünce yeni maske
+    assert birefnet.cached(birefnet.mask_key("x.jpg#0", dict(st, rot=0))) is None   # döndürünce yeni maske
     assert birefnet.missing_downloads(), "geçici LOCALAPPDATA'da model olmamalı"
+
+
+@check("fotoğraf araçları: konum, benzerler, yıldızlar, büyütme / silme modelleri")
+def _photo_tools():
+    from kamug import photo_tools, upscale, inpaint, image_text, formats
+    src = image_io.open_pil(M("white_bg.jpg")).convert("RGB")
+    ex = Image.Exif()
+    ex[0x8825] = {1: "S", 2: (39.0, 55.0, 30.0), 3: "W", 4: (32.0, 51.0, 0.0)}
+    gp = os.path.join(TMP, "gps.jpg")
+    src.save(gp, exif=ex)
+    assert photo_tools.gps(gp) == (-39.925, -32.85), photo_tools.gps(gp)
+    assert photo_tools.gps(M("white_bg.jpg")) is None
+    assert "openstreetmap.org" in photo_tools.map_url(1, 2)
+    small = os.path.join(TMP, "gps_small.jpg")
+    src.resize((src.width // 2, src.height // 2)).save(small)
+    other = os.path.join(TMP, "other.png")
+    Image.new("RGB", (300, 200), "black").save(other)
+    g = photo_tools.find_similar([gp, small, other])
+    assert len(g) == 1 and set(g[0]) == {gp, small}, g
+    r = photo_tools.ratings()
+    r.set(gp, stars=4, flag="pick")
+    assert r.stars(gp) == 4 and r.flag(gp) == "pick"
+    r.set(gp, stars=0, flag=None)
+    assert r.get(gp) == {}
+    assert ".cr2" in formats.IMAGE_EXT and photo_tools.is_raw("a.NEF")
+    assert upscale.missing_downloads() and inpaint.missing_downloads(), "geçici LOCALAPPDATA'da model olmamalı"
+    lines = image_text.parse('[[["Merhaba",1,2,30,10],["dünya",35,2,30,10]]]', 1.0)
+    assert [w[0] for w in lines[0]] == ["Merhaba", "dünya"], lines
 
 
 @check("ffmpeg: süre, çözünürlük, kare, kapak, etiket, dalga formu")
@@ -965,6 +993,69 @@ def gui_tests(done):
         p.state = dict(DEFAULT_STATE)
         p.history.clear()
         w._close_image_editor()
+
+    @step(10, "düzenleyici: önce/sonra, temel görsel geri alma, fırça eşlemesi")
+    def _():
+        w._open_image_editor()
+        p = w._edit_panel
+        t0 = time.time()
+        while p.proxy is None and time.time() - t0 < 5:
+            app.processEvents()
+        p._rotate(90)
+        p._render_preview()
+        p.btn_compare.click()
+        assert p.comparing and w.viewer.compare_img is not None
+        assert w.viewer.compare_img.size() == w.viewer.image().size()
+        p.btn_compare.click()
+        assert w.viewer.compare_img is None
+        # yeni temel görsel (büyütme / silme yerine elle): geri alınca eskisine döner
+        size0 = p.full.size
+        p._add_base(p.full.resize((size0[0] * 2, size0[1] * 2)))
+        assert p.full.size == (size0[0] * 2, size0[1] * 2)
+        p.undo()
+        assert p.full.size == size0 and p.state["base"] == 0
+        p.redo()
+        assert p.state["base"] == 1
+        p.undo()
+        # döndürülmüş önizlemede boyanan nokta temel görselde doğru yere düşmeli
+        w.viewer.set_brush_mode(True)
+        from PyQt6.QtCore import QPointF
+        iw, ih = w.viewer._img_size()
+        w.viewer.brush_size = 6 * w.viewer.scale()
+        w.viewer._brush_paint(QPointF(iw - 10, 10), QPointF(iw - 10, 10))    # sağ üst köşe
+        assert not w.viewer.brush_empty()
+        m = p._brush_to_base()
+        bx, by = m.getbbox()[:2]
+        assert bx < m.width * 0.1 and by < m.height * 0.1, m.getbbox()       # 90° döndürmede sol üst
+        w.viewer.set_brush_mode(False)
+        p.state = dict(DEFAULT_STATE)
+        p.history.clear()
+        w._close_image_editor()
+
+    @step(300, "görüntüleyici: yazı seçimi, histogram, ayıklama, büyüteç")
+    def _():
+        from PyQt6.QtCore import QRectF, Qt
+        from kamug.photo_tools import ratings
+        v = w.viewer
+        v.set_text_boxes([(QRectF(10, 10, 50, 20), "Merhaba", "word", 0), (QRectF(70, 10, 50, 20), "dünya", "word", 0),
+                          (QRectF(10, 40, 50, 20), "ikinci", "word", 1)])
+        assert v.select_all_text() == "Merhaba dünya\nikinci", v.select_all_text()
+        v.set_text_boxes(None)
+        assert not v.text_mode
+        w.toggle_histogram()
+        assert w.hist_hud.isVisible() and w.hist_hud.hist is not None
+        w.toggle_histogram()
+        assert not w.hist_hud.isVisible()
+        w.set_loupe(True)
+        assert v.loupe
+        w.set_loupe(False)
+        w.toggle_cull()
+        assert w._cull and w.cull_badge.isVisible()
+        assert w.cull_key(Qt.Key.Key_3, "3")
+        assert ratings().stars(w.current.path) == 3
+        w.cull_key(Qt.Key.Key_0, "0")
+        w.toggle_cull()
+        assert not w.cull_badge.isVisible()
 
     @step(10, "düzenleyici: kırpma açıkken üzerine kaydet")
     def _():

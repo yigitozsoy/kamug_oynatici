@@ -5,4 +5,6 @@ pillow-heif>=1.8.0
 imagecodecs>=2026.1.1
 imageio-ffmpeg>=0.8.0
 numpy>=2.0
+rawpy>=0.24          # RAW fotoğraflar (CR2, NEF, ARW, DNG…)
+zxing-cpp>=2.2       # görseldeki QR / barkodu okuma
 gmsh>=4.11          # isteğe bağlı: STEP / IGES desteği (kurulumda ayrı bileşen)

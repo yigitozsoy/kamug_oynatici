@@ -190,6 +190,38 @@ QListWidget#PrefNav::item:selected, QListWidget#PrefNav::item:selected:!active {
 """
 
 
+_ENGINES = None     # Künye'deki motor sürümleri (bir kez hesaplanır)
+
+
+def _engine_versions():
+    """[(ad, sürüm)] — iş parçacığında çalışır."""
+    import platform
+    from PyQt6.QtCore import QT_VERSION_STR, PYQT_VERSION_STR
+    engines = []
+    try:
+        from . import vlc_engine
+        vlc = vlc_engine._load()
+        if vlc is not None:
+            engines.append(("VLC / libVLC", vlc.libvlc_get_version().decode(errors="ignore")))
+    except Exception:
+        pass
+    try:
+        import imageio_ffmpeg
+        engines.append(("FFmpeg", imageio_ffmpeg.get_ffmpeg_version()))
+    except Exception:
+        pass
+    engines.append(("Qt / PyQt6", f"{QT_VERSION_STR} / {PYQT_VERSION_STR}"))
+    engines.append(("Python", platform.python_version()))
+    for mod, label in (("PIL", "Pillow"), ("pillow_heif", "pillow-heif (HEIC/AVIF)"),
+                       ("imagecodecs", "imagecodecs (JPEG XL)"), ("numpy", "NumPy")):
+        try:
+            m = __import__(mod)
+            engines.append((label, getattr(m, "__version__", "")))
+        except Exception:
+            pass
+    return engines
+
+
 class PreferencesDialog(ThemedDialog):
     PAGES = ["general", "appearance", "personal", "window", "playback", "subtitles", "series", "transcript", "files",
              "shortcuts", "about"]
@@ -230,8 +262,12 @@ class PreferencesDialog(ThemedDialog):
             ic = icons.tile_icon(self.ICONS[key], TILE_COLORS[key], 22) if mac else                 icons.icon(self.ICONS[key], color("text"), 20)
             it = QListWidgetItem(ic, "  " + t("cat_" + key))
             self.nav.addItem(it)
-            self.stack.addWidget(self._scroll_page(builders[key]))
-        self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+            self.stack.addWidget(QWidget())     # sayfa ilk açılışında kurulur (pencere hızlı açılsın)
+        from . import transcript as _tr
+        thumbs.run_async(_tr.has_nvidia)        # Transkript sayfası nvidia-smi'yi beklemesin (sonuç saklanır)
+        self._builders = [builders[k] for k in self.PAGES]
+        self._built = set()
+        self.nav.currentRowChanged.connect(self._show_page)
         self.nav.setCurrentRow(self.PAGES.index(page) if page in self.PAGES else 0)
 
         btns = QHBoxLayout()
@@ -242,6 +278,29 @@ class PreferencesDialog(ThemedDialog):
         ok.clicked.connect(self.accept)
         btns.addWidget(ok)
         (rcol if mac else outer).addLayout(btns)
+
+    def _show_page(self, i):
+        if 0 <= i < len(self._builders) and i not in self._built:
+            self._built.add(i)
+            old = self.stack.widget(i)
+            self.stack.insertWidget(i, self._scroll_page(self._builders[i]))
+            self.stack.removeWidget(old)
+            old.deleteLater()
+        self.stack.setCurrentIndex(i)
+
+    def _size_label(self, holder_row, path_fn):
+        """Satırın açıklama etiketine klasör boyutunu arka planda yazar (büyük klasörde pencere donmasın)."""
+        lbl = next((x for x in holder_row.findChildren(QLabel) if x.objectName() == "Secondary"), None)
+        if lbl is None:
+            return
+
+        def done(txt):
+            try:
+                lbl.setText(txt)
+            except RuntimeError:        # pencere kapandı
+                pass
+        thumbs.run_async(path_fn, on_done=done)
+        return lbl
 
     # ---------------------------------------------------------------- yardımcılar
     def _scroll_page(self, builder):
@@ -362,9 +421,9 @@ class PreferencesDialog(ThemedDialog):
         lay.addWidget(_row(t("theme"), self.cmb_theme, t("theme_variants_desc")))
         lay.addWidget(_row(t("accent_color"), self._accent_swatches(), t("accent_desc")))
         self.cmb_style = QComboBox()
-        for k in ("youtube", "mac"):
+        for k in ("youtube", "mac", "fluent"):
             self.cmb_style.addItem(t("ui_style_" + k), k)
-        self.cmb_style.setCurrentIndex(1 if prefs.get("ui_style", "youtube") == "mac" else 0)
+        self.cmb_style.setCurrentIndex(max(0, self.cmb_style.findData(prefs.get("ui_style", "youtube"))))
         self.cmb_style.currentIndexChanged.connect(self._ui_style)
         lay.addWidget(_row(t("ui_style"), self.cmb_style, t("ui_style_desc")))
         mac_now = prefs.get("ui_style", "youtube") == "mac"
@@ -489,6 +548,23 @@ class PreferencesDialog(ThemedDialog):
         sp.setValue(int(prefs.get("slideshow_seconds", 4)))
         sp.valueChanged.connect(lambda v: prefs.set("slideshow_seconds", v))
         lay.addWidget(_row(t("slideshow_interval"), sp))
+        # Görsel araçları (viewer_tools.py)
+        lay.addWidget(_section(t("p_img_tools")))
+        lay.addWidget(_row(t("histogram"), self._toggle("img_histogram", lambda v: self._hist(v)),
+                           t("p_histogram_desc")))
+        lay.addWidget(_row(t("p_cull_next"), self._toggle("cull_auto_next", default=True), t("p_cull_next_desc")))
+        lay.addWidget(_row(t("p_cull_trash"), self._toggle("cull_reject_trash", default=True),
+                           t("p_cull_trash_desc")))
+        lay.addWidget(_row(t("p_loupe_zoom"), self._combo("loupe_zoom", [("2x", 2), ("3x", 3), ("4x", 4), ("6x", 6)]),
+                           t("p_loupe_zoom_desc")))
+
+    def _hist(self, v):
+        w = self.win
+        w.hist_hud.setVisible(v and w.current is not None and w.current.is_image)
+        if v:
+            w._vt_place()
+            w.hist_hud.set_image(w.viewer.image())
+            w.hist_hud.raise_()
 
     def _page_subtitles(self, lay):
         lay.addWidget(_section(t("cat_subtitles")))
@@ -549,9 +625,9 @@ class PreferencesDialog(ThemedDialog):
                         pass
             return human_size(total) or "0 B"
 
-        def clear(path, row_holder):
+        def clear(path, row):
             shutil.rmtree(path, ignore_errors=True)
-            row_holder[0].setText(size_of(path))
+            self._size_label(row, lambda: size_of(path))
         for label, path in ((t("p_tr_storage"), tr.STORE_DIR), (t("p_tr_models"), tr.MODEL_DIR),
                             (t("p_ocr_models"), vlm_ocr.TOOL_DIR)):
             if path == vlm_ocr.TOOL_DIR and not os.path.isdir(path):
@@ -559,9 +635,9 @@ class PreferencesDialog(ThemedDialog):
             b = QPushButton(t("clear_cache"))
             b.setObjectName("Pill")
             b.setFixedHeight(32)
-            w = _row(label, b, size_of(path))
-            holder = [next((x for x in w.findChildren(QLabel) if x.text() == size_of(path)), QLabel())]
-            b.clicked.connect(lambda _=False, p=path, h=holder: clear(p, h))
+            w = _row(label, b, "…")
+            self._size_label(w, lambda p=path: size_of(p))
+            b.clicked.connect(lambda _=False, p=path, r=w: clear(p, r))
             lay.addWidget(w)
         exe = dx.find_yazit()
         lbl = QLabel(t("p_tr_yazit_found", p=os.path.join(dx.notes_root(), "kamug")) if exe
@@ -600,7 +676,9 @@ class PreferencesDialog(ThemedDialog):
         b.setObjectName("Pill")
         b.setFixedHeight(32)
         b.clicked.connect(self._clear_cache)
-        lay.addWidget(_row(t("thumb_cache"), b, self._cache_size()))
+        w = _row(t("thumb_cache"), b, "…")
+        self._size_label(w, self._cache_size)
+        lay.addWidget(w)
 
         from . import birefnet
         lay.addWidget(_subsection(t("bg_remove"), ""))
@@ -732,34 +810,11 @@ class PreferencesDialog(ThemedDialog):
             sw.update()
 
     def _about_box(self):
-        import platform
-        from PyQt6.QtCore import QT_VERSION_STR, PYQT_VERSION_STR
         from . import __author__
         rows = [(t("about_app"), f"kamug {__version__}"),
                 (t("about_author"), __author__),
                 (t("about_license"), "GNU GPL v3.0"),
                 (t("about_desc_k"), t("about_line"))]
-        engines = []
-        try:
-            from .vlc_engine import vlc
-            if vlc is not None:
-                engines.append(("VLC / libVLC", vlc.libvlc_get_version().decode(errors="ignore")))
-        except Exception:
-            pass
-        try:
-            import imageio_ffmpeg
-            engines.append(("FFmpeg", imageio_ffmpeg.get_ffmpeg_version()))
-        except Exception:
-            pass
-        engines.append(("Qt / PyQt6", f"{QT_VERSION_STR} / {PYQT_VERSION_STR}"))
-        engines.append(("Python", platform.python_version()))
-        for mod, label in (("PIL", "Pillow"), ("pillow_heif", "pillow-heif (HEIC/AVIF)"),
-                           ("imagecodecs", "imagecodecs (JPEG XL)"), ("numpy", "NumPy")):
-            try:
-                m = __import__(mod)
-                engines.append((label, getattr(m, "__version__", "")))
-            except Exception:
-                pass
         box = QWidget()
         g = QGridLayout(box)
         g.setContentsMargins(0, 6, 0, 0)
@@ -782,14 +837,33 @@ class PreferencesDialog(ThemedDialog):
         head.setStyleSheet("font-weight: 700; margin-top: 8px;")
         g.addWidget(head, r, 0, 1, 2)
         r += 1
-        for k, v in engines:
-            a = QLabel(k)
-            a.setObjectName("Secondary")
-            b = QLabel(str(v))
-            b.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            g.addWidget(a, r, 0)
-            g.addWidget(b, r, 1)
-            r += 1
+        # Sürümler (ffmpeg'i çalıştırmak, libVLC'yi yüklemek yavaş) arka planda bir kez hesaplanır
+        eng = QWidget()
+        eg = QGridLayout(eng)
+        eg.setContentsMargins(0, 0, 0, 0)
+        eg.setHorizontalSpacing(18)
+        eg.setVerticalSpacing(5)
+        g.addWidget(eng, r, 0, 1, 2)
+        r += 1
+
+        def fill(engines):
+            global _ENGINES
+            _ENGINES = engines
+            try:
+                for n, (k, v) in enumerate(engines):
+                    a = QLabel(k)
+                    a.setObjectName("Secondary")
+                    b = QLabel(str(v))
+                    b.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+                    eg.addWidget(a, n, 0)
+                    eg.addWidget(b, n, 1)
+                eg.setColumnStretch(1, 1)
+            except RuntimeError:        # pencere kapandı
+                pass
+        if _ENGINES is not None:
+            fill(_ENGINES)
+        else:
+            thumbs.run_async(_engine_versions, on_done=fill)
         note = QLabel(t("about_licenses_note"))
         note.setObjectName("Secondary")
         note.setWordWrap(True)
