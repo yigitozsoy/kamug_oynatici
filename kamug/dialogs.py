@@ -89,6 +89,7 @@ LAYOUT_LABELS = {
         "cc": ("Altyazı (CC)", "Subtitles (CC)"), "settings": ("Ayarlar ⚙", "Settings ⚙"),
         "pip": ("Mini oynatıcı", "Miniplayer"), "theater": ("Sinema modu", "Theater mode"),
         "fullscreen": ("Tam ekran", "Full screen"),
+        "dock": ("Çubuğu alta sabitle (raptiye)", "Dock the bar below (pin)"),
     },
     "infobar": {
         "series": ("Dizi / film (yalnızca algılanınca)", "Series / movie (only when detected)"),
@@ -533,6 +534,9 @@ class PreferencesDialog(ThemedDialog):
         lay.addWidget(_subsection(t("lay_player_behavior"), ""))
         lay.addWidget(_row(t("p_autohide"), self._combo("autohide_ms", [("1,5 sn", 1500), ("2,5 sn", 2600), ("4 sn", 4000),
                                                                          ("6 sn", 6000), (t("never"), 0)], pc)))
+        lay.addWidget(_row(t("p_bar_opacity"), self._combo("bar_opacity", [(t("bar_clear"), 0), (t("bar_half"), 50),
+                                                                           (t("bar_dark"), 92)], pc),
+                           t("p_bar_opacity_desc")))
         lay.addWidget(_row(t("p_seek_preview"), self._toggle("seek_preview"), t("p_seek_preview_desc")))
         lay.addWidget(_row(t("p_mini_progress"), self._toggle("mini_progress", lambda v: pc()), t("p_mini_progress_desc")))
         lay.addWidget(_row(t("p_edge_arrows"), self._toggle("edge_arrows", lambda v: self.win._update_edge_arrows()),

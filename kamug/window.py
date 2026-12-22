@@ -20,8 +20,9 @@ from .library import Library, fmt_time
 from .overlay import PlayerOverlay, EdgeArrow, arrow_rects
 from .popup_menu import MenuPopup
 from .sidebar import Sidebar
-from .theme import theme, current_name, compact_style, fluent_style
+from .theme import theme, current_name, compact_style, dock_bg, fluent_style, media_bg
 from .titlebar import TitleBar
+from .video_page import VideoPage
 from .views import HomeView, AudioView, InfoBar
 from . import vlc_engine
 from .vlc_engine import VLCEngine
@@ -255,6 +256,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.sync_timer = QTimer(self)
         self.sync_timer.setInterval(400)
         self.sync_timer.timeout.connect(self.sync_overlay)
+        self.sync_timer.timeout.connect(self.video_page.check)
         self.sync_timer.start()
         self.save_timer = QTimer(self)
         self.save_timer.setInterval(5000)
@@ -358,7 +360,6 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
 
         self.player_area = QWidget(self.main_col)
         self.player_area.setObjectName("PlayerArea")
-        self.player_area.setStyleSheet("#PlayerArea { background: #000000; }")
         self.player_area.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         pa = QVBoxLayout(self.player_area)
         pa.setContentsMargins(0, 0, 0, 0)
@@ -370,11 +371,9 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.home.open_link.connect(self.open_link_entry)
         self.home.open_recent.connect(lambda p: self.open_paths([p]))
         self.stack.addWidget(self.home)
-        self.video_host = QWidget()
-        self.video_host.setStyleSheet("background: #000000;")
-        self.video_host.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
-        self.video_host.setAttribute(Qt.WidgetAttribute.WA_DontCreateNativeAncestors)
-        self.stack.addWidget(self.video_host)
+        self.video_page = VideoPage()            # görüntüyü ortalar, çevresini tema rengine boyar
+        self.video_host = self.video_page.host   # VLC'nin çizdiği yerel pencere
+        self.stack.addWidget(self.video_page)
         self.audio_view = AudioView()
         self.stack.addWidget(self.audio_view)
         self.viewer = ImageViewer()
@@ -403,6 +402,12 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.player_area.installEventFilter(self)
         self.toast = Toast(self.player_area)
         self.main_lay.addWidget(self.player_area, 1)
+        # Kontrol çubuğu alta sabitlenince videonun altında ona ayrılan yer; çubuğu overlay çizer
+        self.dock_space = QWidget(self.main_col)
+        self.dock_space.setObjectName("DockSpace")
+        self.dock_space.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.dock_space.hide()
+        self.main_lay.addWidget(self.dock_space)
 
         self.info = InfoBar(self.main_col)
         self.info.action.connect(self._on_info_action)
@@ -455,6 +460,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         o.pip_clicked.connect(self.toggle_pip)
         o.theater_clicked.connect(self.toggle_theater)
         o.fullscreen_clicked.connect(self.toggle_fullscreen)
+        o.dock_clicked.connect(self.toggle_controls_dock)
         o.autoplay_toggled.connect(lambda v: (prefs.set("autoplay", v), self.osd(t("autoplay") + ": " + (t("on") if v else t("off")))))
         o.slideshow_clicked.connect(self.toggle_slideshow)
         o.zoom_in_clicked.connect(lambda: self._active_viewer().zoom_by(1.25))
@@ -532,6 +538,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             self.main_lay.setContentsMargins(0, 0, 0, 0)
         self.overlay.set_theater(self._theater)
         self.overlay.set_fullscreen(fs)
+        self._apply_dock()
+        self._apply_media_bg()
         QTimer.singleShot(0, self.sync_overlay)
 
     def apply_personalization(self):
@@ -549,6 +557,33 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.sidebar.view.doItemsLayout()
         self.home.refresh_recent()
         self._apply_layout()
+
+    def _apply_media_bg(self):
+        """Videonun / müziğin çevresi: pencerede görseldeki gibi tema zemini, tam ekranda ve mini oynatıcıda siyah."""
+        c = "#000000" if self.isFullScreen() or self._pip else media_bg()
+        self.video_page.set_color(c)
+        playable = self.stack.currentIndex() in (PAGE_VIDEO, PAGE_AUDIO)
+        css = "#PlayerArea { background: %s; }" % (c if playable else "transparent")
+        if self.player_area.styleSheet() != css:
+            self.player_area.setStyleSheet(css)
+
+    def _apply_dock(self):
+        """Alta sabitlenmiş kontrol çubuğuna yer aç (yalnızca video / müzik; tam ekranda ve mini oynatıcıda yüzer)."""
+        on = (bool(prefs.get("controls_docked", False)) and not self.isFullScreen() and not self._pip
+              and self.stack.currentIndex() in (PAGE_VIDEO, PAGE_AUDIO))
+        h = self.overlay.set_docked(on)
+        if on:
+            self.dock_space.setFixedHeight(h)
+            self.dock_space.setStyleSheet("#DockSpace { background: %s; }" % dock_bg())
+        self.dock_space.setVisible(on)
+
+    def toggle_controls_dock(self):
+        """Kontrol çubuğunu videonun altına sabitle / yeniden videonun üstünde yüzdür."""
+        prefs.set("controls_docked", not prefs.get("controls_docked", False))
+        self._apply_dock()
+        self.main_lay.activate()
+        self.sync_overlay()
+        self.overlay.layout().activate()      # çubuk bir kare eski yerinde görünmesin
 
     def _apply_sidebar_side(self):
         left = lp.get("sidebar_side") == "left"
@@ -570,10 +605,10 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.overlay.set_model_mode(page == PAGE_MODEL)
         if page != PAGE_MODEL and self.viewer3d is not None:
             self.viewer3d.set_autorotate(False)
-        self.player_area.setStyleSheet("#PlayerArea { background: %s; }" %
-                                       ("#000000" if page in (PAGE_VIDEO, PAGE_AUDIO) else "transparent"))
         if self.overlay.mode != mode:
             self.overlay.set_mode(mode)
+        self._apply_media_bg()
+        self._apply_dock()
         self.sync_overlay()
 
     def sync_overlay(self):
@@ -585,6 +620,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             return
         tl = self.player_area.mapToGlobal(QPoint(0, 0))
         r = QRect(tl, self.player_area.size())
+        if o.dock_h:
+            r.setHeight(r.height() + o.dock_h)       # sabit çubuk videonun altında, aynı overlay penceresinde
         if o.mode == PlayerOverlay.MODE_IMAGE:
             if self._edit_panel is not None and self.right.currentWidget() is self._edit_panel:
                 o.hide()
@@ -647,7 +684,9 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
 
     def moveEvent(self, e):
         super().moveEvent(e)
-        self.sync_overlay()
+        cw = self.centralWidget()
+        if cw is None or cw.size() == self.size():   # sol / üst kenardan boyutlanırken resizeEvent halleder
+            self.sync_overlay()
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -977,6 +1016,9 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self._vt_item_changed(item)
 
     def _engine_load(self, item, start_ms):
+        # Boyut biliniyorsa video baştan yerinde açılsın; döndürülmüşse VLC yerleştirince ölçülür
+        known = item.width > 0 and item.height > 0 and not self._rotation and not self._aspect and not self._crop
+        self.video_page.set_ratio(item.width / item.height if known else None)
         if item.is_stream:       # internetten: tarayıcı kimliği + ayrı ses akışı seçenekleriyle
             self.engine.load(item.stream, item.options + self._media_options(), start_ms)
         else:
@@ -1387,6 +1429,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             return
         self.engine.set_aspect(self._aspect)
         self.engine.set_crop(self._crop)
+        self.video_page.set_ratio(None)
+        self.video_page.settle()
         self._apply_video_zoom()
         if self._deinterlace:
             self.engine.set_deinterlace("yadif")
@@ -1412,8 +1456,10 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         # Video uzantılı ama görüntüsü olmayan dosyalar (ör. sadece ses içeren mp4)
         if self.current and self.current.is_video and n == 0:
             QTimer.singleShot(1200, lambda p=self.current.path: self._check_audio_only(p))
-        elif self.current and self.current.is_video and n > 0 and self.stack.currentIndex() == PAGE_AUDIO:
-            self.show_page(PAGE_VIDEO)
+        elif self.current and self.current.is_video and n > 0:
+            if self.stack.currentIndex() == PAGE_AUDIO:
+                self.show_page(PAGE_VIDEO)
+            self.video_page.settle()
 
     def _check_audio_only(self, path=None, tries=0):
         """Video uzantılı dosyada gerçekten görüntü yoksa müzik görünümüne geç.
@@ -1932,6 +1978,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         if not self.engine:
             return
         z = self._video_zoom
+        self.video_page.set_fit(z == "fit")
+        self.video_page.settle()
         if z == "fit":
             self.engine.set_scale(0)
             return
@@ -2010,6 +2058,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             return
         self._aspect = None if self._aspect == "16:9" else "16:9"
         self.engine.set_aspect(self._aspect)
+        self.video_page.set_ratio(None)
+        self.video_page.settle()
         self.overlay.set_stretched(self._aspect == "16:9")
         self.osd(t("stretched_on") if self._aspect else t("stretched_off"))
 

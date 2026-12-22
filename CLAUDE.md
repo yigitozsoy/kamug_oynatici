@@ -144,6 +144,14 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   ("airspace" sorunu). Bu yüzden video kontrolleri `Qt.Tool | WindowDoesNotAcceptFocus` olan **ayrı, çerçevesiz,
   saydam bir üst pencere** (`overlay.py`). Fare olaylarını yakalamak için alfa=1 dolgu kullanılıyor.
   Ana pencere taşınınca/boyutlanınca overlay'in konumu senkronlanır.
+- **Video sayfası (video_page.py):** VLC'nin penceresi (`video_host`) bütün alanı değil **yalnızca görüntüyü** kaplar;
+  ortalamayı ve kenar rengini Qt yapar. Alanın hepsi VLC'ye verilirse kenarları VLC siyah çizer ve boyutlandırırken
+  görüntü bir kare geriden, titreyerek gelir. Oran VLC'nin "video output" alt penceresinden ölçülür (`check`; `settle`
+  yeni video / oran / kırpmada birkaç kez çağırır), yakınlaştırma "sığdır" değilse host bütün alandır (`set_fit`).
+  Zemin pencerede `media_bg()`, tam ekranda ve mini oynatıcıda siyah (`_apply_media_bg`).
+- **Çubuğu alta sabitleme (`controls_docked`, varsayılan kapalı):** çubuktaki raptiye (`dock`). `dock_space` videonun
+  altında yer açar, çubuğu yine overlay çizer (yüksekliği `overlay.dock_h` kadar uzar; ortalanan her şey
+  `view_height()` kullanır). Yüzen çubuğun zemini `bar_opacity` (0 = saydam varsayılan, 50, 92). Tam ekranda, mini oynatıcıda ve görselde geçerli değil.
 - **Native kardeş widget'lar:** `AA_DontCreateNativeWidgetSiblings` + video_host'ta `WA_NativeWindow` ve
   `WA_DontCreateNativeAncestors`. Bu olmazsa başlık çubuğu da native olur ve **pencere sürüklenemez**.
 - **Windows Snap:** pencere çerçevesiz ama WS_THICKFRAME/WS_CAPTION stilleri ekli; `nativeEvent` içinde

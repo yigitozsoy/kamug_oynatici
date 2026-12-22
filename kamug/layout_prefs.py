@@ -15,7 +15,7 @@ GROUPS = {
     "player": ("ov_layout",
                [["prev", 1], ["play", 1], ["next", 1], ["loop", 1], ["volume", 1], ["time", 1], [SEP, 1],
                 ["autoplay", 1], ["snapshot", 0], ["stretch", 0], ["cc", 1], ["settings", 1], ["pip", 1],
-                ["theater", 1], ["fullscreen", 1]],
+                ["theater", 1], ["fullscreen", 1], ["dock", 1]],
                ("play",)),
     "infobar": ("info_layout",
                 [["series", 1], ["transcript", 1], ["edit", 1], ["ocr", 0], ["location", 1], ["snapshot", 1], ["subtitle", 1], ["download", 1], ["reveal", 1], ["info", 1], ["delete", 1],
@@ -32,6 +32,7 @@ BEHAVIOR_DEFAULTS = {
     "show_infobar": True,             # oynatıcının altındaki satır
     "seek_preview": True,             # zaman çubuğunda kare önizlemesi
     "autohide_ms": 2600,              # kontrollerin kaybolma süresi (0 = hiç)
+    "bar_opacity": 0,                 # videonun üstünde yüzen çubuğun zemini, % (0 = saydam, yalnızca hafif gölge)
     "flash_anim": True,               # ortada oynat/duraklat animasyonu
     "mini_progress": False,           # kontroller gizliyken ince ilerleme çizgisi
     "edge_arrows": True,              # videonun / görselin sağında ve solunda ileri-geri okları

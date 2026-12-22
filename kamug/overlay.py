@@ -429,6 +429,7 @@ class PlayerOverlay(QWidget):
     pip_clicked = pyqtSignal()
     theater_clicked = pyqtSignal()
     fullscreen_clicked = pyqtSignal()
+    dock_clicked = pyqtSignal()              # kontrol çubuğunu videonun altına sabitle / çöz
     autoplay_toggled = pyqtSignal(bool)
     # resim modu
     slideshow_clicked = pyqtSignal()
@@ -465,6 +466,8 @@ class PlayerOverlay(QWidget):
         self.mode = self.MODE_NONE
         self.pip = False
         self.fullscreen = False
+        self.docked = False       # kontrol çubuğu videonun altında, sabit
+        self.dock_h = 0           # sabit çubuğun yüksekliği (yüzerken 0)
         self.playing = False
         self.title = ""
         self._ctrl_opacity = 1.0
@@ -602,6 +605,8 @@ class PlayerOverlay(QWidget):
         self.btn_pip = OvButton("pip", t("pip_tip"))
         self.btn_theater = OvButton("theater", t("theater_tip"))
         self.btn_fullscreen = OvButton("fullscreen", t("fullscreen_tip"))
+        self.btn_dock = OvButton("pin_outline", t("dock_tip"), size=32, icon_size=17)
+        self.btn_dock.clicked.connect(self.dock_clicked.emit)
         self.btn_cc.clicked.connect(self.cc_clicked.emit)
         self.btn_settings.clicked.connect(self.settings_clicked.emit)
         self.btn_pip.clicked.connect(self.pip_clicked.emit)
@@ -612,7 +617,7 @@ class PlayerOverlay(QWidget):
             "volume": self.volume, "time": self.lbl_time, "autoplay": self.sw_autoplay,
             "snapshot": self.btn_snap, "stretch": self.btn_stretch, "cc": self.btn_cc,
             "settings": self.btn_settings, "pip": self.btn_pip, "theater": self.btn_theater,
-            "fullscreen": self.btn_fullscreen,
+            "fullscreen": self.btn_fullscreen, "dock": self.btn_dock,
         }
         self.rows.addWidget(vrow)
         self.apply_personalization()
@@ -698,6 +703,24 @@ class PlayerOverlay(QWidget):
         self.btn_fullscreen.setToolTip(t("exit_fullscreen_tip") if on else t("fullscreen_tip"))
         self._update_layout_mode()
 
+    def set_docked(self, on):
+        """Çubuğu videonun altına sabitle / üstünde yüzdür. Sabit çubuğun yüksekliğini döndürür (yüzerken 0)."""
+        on = bool(on)
+        if on != self.docked:
+            self.docked = on
+            self.btn_dock.set_icon_name("pin" if on else "pin_outline")
+            self.btn_dock.setToolTip(t("undock_tip") if on else t("dock_tip"))
+            self._update_layout_mode()
+            self.show_controls()
+            self._ctrl_lay.activate()     # kenar boşluğu değişti: yükseklik hemen yenilensin
+            self.controls.updateGeometry()
+        self.dock_h = self.controls.sizeHint().height() if on else 0
+        return self.dock_h
+
+    def view_height(self):
+        """Videonun kapladığı yükseklik (alttaki sabit çubuk hariç)."""
+        return self.height() - self.dock_h
+
     def set_theater(self, on):
         self.btn_theater.set_icon_name("theater_off" if on else "theater")
         self.btn_theater.setToolTip(t("default_view_tip") if on else t("theater_tip"))
@@ -723,6 +746,7 @@ class PlayerOverlay(QWidget):
         if not left_done:
             vl.addStretch(1)
         self._uvis = {k: bool(v) for k, v in lp.layout("player")}
+        self._bar_opacity = max(0, min(100, int(lp.get("bar_opacity") or 0)))
         ms = int(lp.get("autohide_ms") or 0)
         self._autohide_ms = ms
         if hasattr(self, "hide_timer"):
@@ -745,6 +769,7 @@ class PlayerOverlay(QWidget):
         show("autoplay", not self.pip)
         show("theater", not self.pip and not self.fullscreen)
         show("fullscreen", not self.pip)
+        show("dock", not self.pip and not self.fullscreen)
         show("prev", not self.pip)
         show("loop", not self.pip)
         show("next")
@@ -768,7 +793,10 @@ class PlayerOverlay(QWidget):
         if not hasattr(self, "_ctrl_outer"):
             return
         from .theme import fluent_style
-        if fluent_style() and not self.pip:
+        if self.docked:
+            self._ctrl_outer.setContentsMargins(0, 0, 0, 0)
+            self._ctrl_lay.setContentsMargins(14, 4, 14, 4)
+        elif fluent_style() and not self.pip:
             w = max(1, self.width())
             pw = min(max(540, int(w * 0.74)), 780)
             m = max(14, (w - pw) // 2)
@@ -905,7 +933,7 @@ class PlayerOverlay(QWidget):
         if self.pip or self.mode not in (self.MODE_VIDEO, self.MODE_AUDIO) or not lp.get("edge_arrows"):
             return {}
         # tam yüksekliğin ortası: görseldeki okla aynı yerde dursun, kontrol çubuğu açılıp kapanınca kaymasın
-        rects = arrow_rects(self.width(), self.height())
+        rects = arrow_rects(self.width(), self.view_height())
         return {k: r for k, r in rects.items() if self._arrows.get(k)}
 
     def _arrow_at(self, pos):
@@ -946,7 +974,7 @@ class PlayerOverlay(QWidget):
             self.hide_timer.start()
 
     def _should_autohide(self):
-        if getattr(self, "_autohide_ms", 2600) <= 0:
+        if self.docked or getattr(self, "_autohide_ms", 2600) <= 0:
             return False
         if self.mode == self.MODE_IMAGE:
             return True
@@ -1011,7 +1039,7 @@ class PlayerOverlay(QWidget):
         self._flash_t = float(v)
         # Yalnızca ortadaki daireyi yeniden çiz: tam ekran saydam pencerenin hepsini her karede güncellemek takılıyordu
         r = 60
-        self.update(int(self.width() / 2 - r), int(self.height() / 2 - r), 2 * r, 2 * r)
+        self.update(int(self.width() / 2 - r), int(self.view_height() / 2 - r), 2 * r, 2 * r)
 
     def bubble(self, side, text):
         self._bubble = (side, text)
@@ -1037,15 +1065,19 @@ class PlayerOverlay(QWidget):
         # Fare olaylarını yakalamak için neredeyse görünmez taban
         p.fillRect(self.rect(), QColor(0, 0, 0, 1))
         a = self._ctrl_opacity
-        from .theme import fluent_style
-        if a > 0.01 and self.controls.isVisible() and fluent_style() and not self.pip:
+        from .theme import dock_bg, fluent_style
+        if self.docked:
+            p.fillRect(QRect(0, h - self.dock_h, w, self.dock_h), QColor(dock_bg()))
+        elif a > 0.01 and self.controls.isVisible() and fluent_style() and not self.pip and not self._bar_alpha():
+            self._paint_clear_bar(p, w, h, a)
+        elif a > 0.01 and self.controls.isVisible() and fluent_style() and not self.pip:
             # Windows 11 Fotoğraflar / Medya Oynatıcısı gibi: ortalanmış, yüzen yuvarlak koyu kontrol kapsülü
             cr = QRectF(self.controls.geometry())
             path = QPainterPath()
             path.addRoundedRect(cr, 10, 10)
             p.save()
             p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            p.fillPath(path, QColor(30, 30, 30, int(236 * a)))
+            p.fillPath(path, QColor(30, 30, 30, int(2.55 * self._bar_alpha() * a)))
             p.setPen(QPen(QColor(255, 255, 255, int(22 * a)), 1))
             p.drawPath(path)
             p.restore()
@@ -1076,12 +1108,32 @@ class PlayerOverlay(QWidget):
             if a > 0.01 and self.controls.isVisible():
                 for side, r in self._arrow_rect_map().items():
                     paint_arrow(p, r, side, a, self._arrow_hover == side, self._arrow_press == side)
-            self._paint_center(p, w, h)
-            self._paint_bubble(p, w, h)
+            self._paint_center(p, w, self.view_height())
+            self._paint_bubble(p, w, self.view_height())
         self._paint_osd(p, w, h)
         self._paint_badge(p, w, h)
         if self._hover_ms >= 0 and self.mode != self.MODE_IMAGE and self._controls_visible:
             self._paint_preview(p, w, h)
+
+    def _bar_alpha(self):
+        """Yüzen çubuğun zemini (%). Açık temada simgeler beyaz olduğundan pencerede en az yarı saydam."""
+        from .theme import is_dark
+        if self.fullscreen or is_dark():
+            return self._bar_opacity
+        return max(50, self._bar_opacity)
+
+    def _paint_clear_bar(self, p, w, h, a):
+        """Saydam çubuk: simgeler okunsun diye yalnızca görüntünün altına hafif gölge (gri zemin kararmasın)."""
+        r = QRect(0, 0, w, h)
+        page = getattr(self.owner, "video_page", None)
+        if self.mode == self.MODE_VIDEO and page is not None:
+            r = page.host.geometry()
+        gh = min(r.height(), 150)
+        g = QLinearGradient(0, r.bottom() + 1 - gh, 0, r.bottom() + 1)
+        g.setColorAt(0.0, QColor(0, 0, 0, 0))
+        g.setColorAt(0.55, QColor(0, 0, 0, int(95 * a)))
+        g.setColorAt(1.0, QColor(0, 0, 0, int(175 * a)))
+        p.fillRect(QRect(r.left(), r.bottom() + 1 - gh, r.width(), gh), g)
 
     def _paint_center(self, p, w, h):
         if self._loading:
@@ -1250,6 +1302,8 @@ class PlayerOverlay(QWidget):
             self._arrow_press = side
             self.update()
             return
+        if self.docked and self.controls.geometry().contains(e.position().toPoint()):
+            return                        # sabit çubuğun boş yerine tıklamak videoyu duraklatmasın
         if e.button() == Qt.MouseButton.LeftButton:
             self._press_pos = e.position().toPoint()
             self._press_global = e.globalPosition().toPoint()
@@ -1296,6 +1350,8 @@ class PlayerOverlay(QWidget):
         if side:
             self._arrow_press = side      # bırakınca bir öğe daha geçer; tam ekran olmaz
             self.update()
+            return
+        if self.docked and self.controls.geometry().contains(e.position().toPoint()):
             return
         if e.button() == Qt.MouseButton.LeftButton:
             self.click_timer.stop()

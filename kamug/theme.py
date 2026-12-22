@@ -193,6 +193,11 @@ def media_bg() -> str:
     return "#000000" if is_dark() else color("bg2")
 
 
+def dock_bg() -> str:
+    """Videonun altına sabitlenen kontrol çubuğunun zemini (simgeleri beyaz: açık temada da koyu kalır)."""
+    return color("bg") if is_dark() else "#202020"
+
+
 def is_dark() -> bool:
     return qcolor("bg").lightness() < 128
 

@@ -53,6 +53,7 @@ DEFAULTS = {
     "pin_enabled": True,        # Sabitleme özelliği açık mı
     "sidebar_visible": True,
     "theater": False,
+    "controls_docked": False,   # kontrol çubuğu videonun altında sabit (çubuktaki raptiye)
     "sort": "explorer",         # explorer | name | name_desc | date | date_asc | size | size_asc | type
     "filter": "all",            # all | video | audio | image
     "slideshow_seconds": 4,

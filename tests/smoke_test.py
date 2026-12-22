@@ -936,6 +936,38 @@ def gui_tests(done):
         w.cycle_loop()
         w.cycle_loop()
 
+    @step(10, "video zemini gri, görüntü pencereyle birlikte boyutlanır; çubuk videonun altına sabitlenir")
+    def _():
+        from kamug.theme import media_bg
+        vp, o = w.video_page, w.overlay
+        assert vp.color() == media_bg() == "#202020", vp.color()
+        assert vp._ratio, "görüntü oranı ölçülmedi"
+        old = w.size()
+        for dw, dh in ((240, 0), (0, 90), (-160, -40)):
+            w.resize(w.width() + dw, w.height() + dh)
+            h, page = vp.host.geometry(), vp.rect()
+            assert abs(h.width() / h.height() - vp._ratio) < 0.02, (h, vp._ratio)
+            assert abs(h.center().x() - page.center().x()) <= 1 and abs(h.center().y() - page.center().y()) <= 1, h
+            assert h.width() >= page.width() - 1 or h.height() >= page.height() - 1, h
+        w.resize(old)
+        assert not w.dock_space.isVisible() and o.dock_h == 0        # varsayılan: videonun üstünde yüzer
+        assert o._bar_opacity == 0                                   # varsayılan: çubuğun arkası saydam
+        o.btn_dock.click()
+        bar = o.controls.geometry()
+        assert w.dock_space.isVisible() and prefs.get("controls_docked")
+        assert o.height() == w.player_area.height() + o.dock_h and bar.top() >= w.player_area.height(), (bar, o.dock_h)
+        assert not o._should_autohide()
+        w.isFullScreen = lambda: True                                # tam ekran: siyah zemin, çubuk yine yüzer
+        try:
+            w._apply_layout()
+            assert vp.color() == "#000000" and o.dock_h == 0 and not w.dock_space.isVisible()
+        finally:
+            del w.isFullScreen
+            w._apply_layout()
+        assert o.dock_h > 0
+        o.btn_dock.click()
+        assert not w.dock_space.isVisible() and o.dock_h == 0
+
     @step(10, "videodan görsele geçiş (<1 sn)")
     def _():
         t0 = time.perf_counter()
