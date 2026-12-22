@@ -1,5 +1,5 @@
 """kamug (tamga ailesi) — YouTube görünümlü, VLC motorlu evrensel medya oynatıcı ve 3D model görüntüleyici."""
 
-__version__ = "5.2"
+__version__ = "5.3"
 __author__ = "Yiğit Özsoy"
 APP_NAME = "kamug"

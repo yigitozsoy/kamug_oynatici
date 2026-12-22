@@ -729,6 +729,21 @@ def _stream_core():
         prefs.data["info_layout"] = old
 
 
+@check("Instagram listesi: sayfa imleci, kullanıcı numaralı link, akış komutu")
+def _ig_stream():
+    from kamug import social
+    assert social.stream_cursor("[instagram][debug] Cursor: 123_45") == "123_45"
+    assert social.stream_cursor("[instagram][debug] Sleeping 2.00 seconds (request)") is None
+    u = "https://www.instagram.com/biri/reels/"
+    assert social.ig_page_url(u, "42") == "https://www.instagram.com/id:42/reels/" and social.ig_page_url(u, "") == u
+    c = social.gallery_stream_command(u, 0, 0, "firefox", "123_45")
+    assert "cursor=123_45" in c and "--range" not in c and c[-1] == u, c
+    assert "1-60" in social.gallery_stream_command(u, 1, 60) and "--sleep-request" not in \
+        social.gallery_stream_command(u, 1, 60)
+    posts, n = social.parse_gallery_json([[3, "https://x/a.jpg", {"post_shortcode": "A", "extension": "jpg"}]], "instagram")
+    assert n == 1 and posts[0]["url"] == "https://www.instagram.com/p/A/", posts
+
+
 @check("kamug-export: altyazı seçimi, json3, zaman damgaları, meta, kare benzerliği")
 def _export_core():
     import json
@@ -967,6 +982,21 @@ def gui_tests(done):
         assert o.dock_h > 0
         o.btn_dock.click()
         assert not w.dock_space.isVisible() and o.dock_h == 0
+        for docked in (False, True):                                 # dar alan: çubuk yan listenin üstüne taşmaz
+            prefs.data["controls_docked"] = docked
+            w._apply_dock()
+            for ww in (1000, 450, 330):
+                o.resize(ww, 600)
+                o.layout().activate()
+                assert o.width() == ww, (docked, ww, o.width())
+                need = o.rows.widget(0).minimumSizeHint().width()
+                assert need <= o.rows.width(), (docked, ww, need, o.rows.width())
+                assert not o.btn_play.isHidden() and not o.btn_fullscreen.isHidden()
+            o.resize(1000, 600)
+            assert not o.btn_theater.isHidden() and not o.btn_dock.isHidden()    # yer açılınca geri gelir
+        prefs.data["controls_docked"] = False
+        w._apply_dock()
+        w.sync_overlay()
 
     @step(10, "videodan görsele geçiş (<1 sn)")
     def _():
@@ -1651,15 +1681,24 @@ def gui_tests(done):
     @step(2500, "profil ızgarası: ilk sayfa ve başlık yüklendi")
     def _():
         d = state["pf"]
-        assert len(d.items) >= 30 and d.lbl_name.text() == "Biri", (len(d.items), d.lbl_name.text())
-        d.load_more()                       # ikinci sayfa (son: 7 öğe)
+        # 30 gönderi geldi, 5'i görünüyor; ok hazırdakileri anında açar
+        assert (len(d.items), len(d.pending)) == (5, 25) and d.lbl_name.text() == "Biri", (len(d.items), len(d.pending))
+        assert d.grid.count() == 5 and d.btn_more.isVisibleTo(d) and d.btn_more.isEnabled() and d.more
+        d.btn_more.click()
+        assert len(d.items) == 10 and not d.loading, len(d.items)
+        for _i in range(4):
+            d.btn_more.click()
+        assert len(d.items) == 30 and d.loading      # elde kalmadı: ikinci sayfa (son 7) istendi
+        d.btn_more.click()
         d.grid.viewport().grab()            # ekran dışındaki pencere çizilmiyor: ızgarayı bir kez çizdir
         assert abs(d.aspect() - 3 / 4) < 1e-6
 
     @step(2000, "profil ızgarası: ikinci sayfa geldi; seç ve yalnızca ses indir")
     def _():
         d = state["pf"]
+        d.btn_more.click()
         state["pf_n"] = len(d.items)
+        assert not d.btn_more.isVisibleTo(d), "hepsi gelince ok gizlenmeli"
         d._clicked(d.grid.item(0))
         d._clicked(d.grid.item(2))
         assert [it["id"] for it in d._selected()] == ["1", "3"] and "(2)" in d.btn_go.text()

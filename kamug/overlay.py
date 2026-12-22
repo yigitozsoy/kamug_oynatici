@@ -8,7 +8,7 @@ duran ayrı, yarı saydam ve odak almayan bir üst-seviye pencerede çizilir.
 from PyQt6.QtCore import (Qt, pyqtSignal, QTimer, QRect, QRectF, QPoint, QPointF, QSize,
                           QVariantAnimation, QPropertyAnimation, pyqtProperty, QEasingCurve)
 from PyQt6.QtGui import QPainter, QColor, QLinearGradient, QFont, QFontMetrics, QPainterPath, QCursor, QPen
-from PyQt6.QtWidgets import (QWidget, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QStackedWidget,
+from PyQt6.QtWidgets import (QWidget, QLayout, QHBoxLayout, QVBoxLayout, QPushButton, QLabel, QStackedWidget,
                              QGraphicsOpacityEffect, QSizePolicy)
 
 from . import icons
@@ -537,6 +537,8 @@ class PlayerOverlay(QWidget):
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
+        # Kenar boşluğu genişliğe bağlı: düzen en küçük genişlik dayatırsa overlay daralamaz, yan listenin üstüne taşar
+        root.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
 
         # Üst şerit (tam ekran / mini oynatıcı)
         self.top = QWidget(self)
@@ -761,8 +763,11 @@ class PlayerOverlay(QWidget):
         audio = self.mode == self.MODE_AUDIO
         u = getattr(self, "_uvis", {})
 
+        self._wanted = {"play": True}
+
         def show(key, cond=True):
-            self._ov_widgets[key].setVisible(bool(cond) and u.get(key, True))
+            self._wanted[key] = bool(cond) and u.get(key, True)
+            self._ov_widgets[key].setVisible(self._wanted[key])
         show("cc", not audio and not self.pip)
         show("snapshot", not audio and not self.pip)
         show("stretch", not audio and not self.pip)
@@ -805,6 +810,31 @@ class PlayerOverlay(QWidget):
         else:
             self._ctrl_outer.setContentsMargins(0, 0, 0, 0)
             self._ctrl_lay.setContentsMargins(12, 0, 12, 2)
+        self._fit_buttons()
+
+    # Dar alanda önce bunlar gizlenir (çoğu ⚙ menüsünde ya da kısayolda da var)
+    _DROP_ORDER = ("stretch", "snapshot", "theater", "autoplay", "pip", "loop", "cc", "prev", "time", "dock", "next",
+                   "volume")
+
+    def _fit_buttons(self):
+        """Düğmeler çubuğa sığmıyorsa önemsizden başlayarak gizle, yer açılınca geri getir."""
+        wanted = getattr(self, "_wanted", None)
+        if not wanted or self.mode == self.MODE_IMAGE or self.pip:
+            return
+        o, c = self._ctrl_outer.contentsMargins(), self._ctrl_lay.contentsMargins()
+        room = self.width() - o.left() - o.right() - c.left() - c.right() - 6      # 6: otomatik oynatın yanındaki boşluk
+        size = {k: max(self._ov_widgets[k].sizeHint().width(), self._ov_widgets[k].minimumWidth())
+                for k, on in wanted.items() if on}
+        if "volume" in size:
+            size["volume"] = self.volume.btn.minimumWidth() + 64               # üstüne gelince açılan kaydırıcı
+        for key in self._DROP_ORDER:
+            if sum(size.values()) <= room:
+                break
+            size.pop(key, None)
+        for key, on in wanted.items():
+            w = self._ov_widgets[key]
+            if w.isHidden() == (key in size):
+                w.setVisible(key in size)
 
     def set_pip_allowed(self, allowed):
         self._pip_allowed = allowed
@@ -870,7 +900,10 @@ class PlayerOverlay(QWidget):
         else:
             txt = f"{fmt_time(cur)} / {fmt_time(length)}" if length > 0 else fmt_time(cur)
         if self.lbl_time.text() != txt:
+            longer = len(txt) != len(self.lbl_time.text())
             self.lbl_time.setText(txt)
+            if longer:
+                self._fit_buttons()
 
     def _toggle_remaining(self):
         self._remaining = not self._remaining

@@ -11,6 +11,7 @@ import urllib.request
 from .ytdl import _common, exe_path, gallery_path
 
 PAGE = 30
+STEP = 5            # ızgarada bir seferde gösterilen gönderi (gerisi alttaki okla açılır)
 
 _RX_YT_CH = re.compile(r"youtube\.com/(@[^/?#\s]+|channel/[\w-]+|c/[^/?#\s]+|user/[^/?#\s]+)"
                        r"(?:/(videos|shorts|streams|featured|playlists|live))?/?(?:[?#]|$)", re.I)
@@ -165,6 +166,35 @@ def gallery_list_command(url, start, end, cookies=""):
     return cmd + ["--", url]
 
 
+def gallery_stream_command(url, start, end, cookies="", cursor=None):
+    """gallery_list_command gibi, ama her öğe bulunduğu anda ayrı JSON satırı olarak yazılır: ilk gönderiler
+    listenin bitmesi beklenmeden görünür. cursor None değilse (Instagram) aralık yerine sitenin kendi sayfası okunur:
+    "" = baştan, dolu = kaldığı yerden; sonraki sayfanın imleci stderr'e yazılır (stream_cursor)."""
+    cmd = [gallery_path(), "-v", "-j", "-o", "output.jsonl=true"]
+    if cursor is None:
+        cmd += ["--range", f"{start}-{end}"]
+    else:
+        # gallery-dl Instagram'da her istekten önce 6-12 sn bekler (uzun indirmeler için). Burada kullanıcı her
+        # bastığında yalnızca 1-2 istek gidiyor: kısa bekleme yeter
+        cmd += ["--sleep-request", "1.5-3.0"]
+        if cursor:
+            cmd += ["-o", "cursor=" + cursor]
+    if cookies:
+        cmd += ["--cookies", cookies] if cookies.lower().endswith(".txt") else ["--cookies-from-browser", cookies]
+    return cmd + ["--", url]
+
+
+def stream_cursor(line):
+    """gallery-dl günlük satırındaki sayfa imleci ("[instagram][debug] Cursor: …") ya da None."""
+    m = re.match(r"\[\w+\]\[debug\] Cursor: (\S+)", line or "")
+    return m.group(1) if m else None
+
+
+def ig_page_url(url, uid):
+    """Instagram sekmesinin linki kullanıcı numarasıyla: gallery-dl adı numaraya çevirmek için ayrıca istek atmaz."""
+    return re.sub(r"(instagram\.com/)[^/?#]+/", lambda m: f"{m.group(1)}id:{uid}/", url, count=1) if uid else url
+
+
 def post_files_command(url, cookies=""):
     """Tek gönderinin dosyaları (indirmeden): collage önizlemesi için fotoğraf ve müzik adresleri."""
     return gallery_list_command(url, 1, 60, cookies)
@@ -295,7 +325,7 @@ def _local_hm(utc):
 def parse_gallery_json(text, site="", split=False):
     """gallery-dl -j çıktısı → (gönderiler, dosya sayısı). Aynı gönderinin dosyaları birleştirilir.
     gönderi: parse_profile_line öğesi gibi + media: [(link, uzantı)] (fotoğraf / video / müzik)."""
-    data = _load_json(text)
+    data = text if isinstance(text, list) else _load_json(text)
     posts, order, n = {}, [], 0
     for msg in data if isinstance(data, list) else []:
         # 3 = dosya; 6 = alt liste: Pinterest panosu bir albüm kutusu olur, başka alt listeler atlanır

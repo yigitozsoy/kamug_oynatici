@@ -299,6 +299,12 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   içinden seçilenler `<profil klasörü>\<pano adı>` içine iner. X: `x.com/ad` (`_RX_X_USER`, `//` ya da baştan; /status/ hariç)
   → "Medya" sekmesi `x.com/ad/media`, gönderi anahtarı `tweet_id`, link `x.com/<author.name>/status/<id>`; X ve Instagram
   `LOGIN_SITES` (çerez ister). Tek tweet linki eskisi gibi önce yt-dlp. X canlı denenmedi (çerez gerekiyor).
+  **5'er gönderi (5.3):** gönderi / video sekmelerinde ızgarada `STEP` = 5 gönderi, altta ok (`btn_more`, `show_more`) 5 daha
+  açar; hikâye / öne çıkan / pano listesi eskisi gibi bir kerede (`stepped()`). Gelenlerin fazlası `pending`de durur, azalınca
+  sonraki sayfa arkada istenir. gallery-dl `-o output.jsonl=true` ile satır satır yazar (`gallery_stream_command`), hata
+  yazmaz: hiç gönderi gelmezse eski toplu biçimle bir kez daha sorulur (`plain`). Instagram'da gallery-dl istekler arasında
+  6-12 sn bekler ve her aralığı baştan okurdu: artık sitenin bir sayfası okunur, stderr'deki "Cursor:" görülünce süreç ağacı
+  kapatılır (`_kill_tree`; tek dosyalık exe'de `kill()` alt süreci bırakır), devamı `cursor=` + `id:<numara>` ile tek istek.
   **Görüntüleyici zemini:** `theme.media_bg()` koyu temada siyah (video gibi); görsel ve 3D onu kullanır. Kenar okları
   her türde tam yüksekliğin ortasında, daire yarı opak koyu gri (`paint_arrow`).
 - **Transkript ve OCR (transcript.py, screen_text.py, transcript_panel.py, yazit_export.py; varsayılan kapalı,

@@ -5,7 +5,9 @@ fotoğraflar + müzik olarak açılır, oradan istenen parça indirilir.
 
 Giriş gereken siteler (Instagram) tarayıcının çerezleriyle çalışır; uygulama içi tarayıcı yok."""
 import hashlib
+import json
 import os
+import subprocess
 import threading
 
 from PyQt6.QtCore import QObject, QRectF, QRunnable, QSize, Qt, QThreadPool, QTimer, QUrl, pyqtSignal
@@ -39,6 +41,19 @@ def _date(d):
     """YYYYMMDD → 12.03.2025"""
     d = str(d or "")
     return f"{d[6:8]}.{d[4:6]}.{d[0:4]}" if len(d) == 8 and d.isdigit() else ""
+
+
+def _kill_tree(p):
+    """yt-dlp / gallery-dl tek dosyalık exe: asıl iş alt süreçte. Yalnızca üsttekini kapatmak alttakini çalışır
+    (ve siteye istek atar) bırakır."""
+    pid = int(p.processId() or 0)
+    if pid:
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=3,
+                           creationflags=0x08000000)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    p.kill()
 
 
 def _lang():
@@ -405,6 +420,11 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         self.items = []
         self.by_id = {}
         self.loaded_files = 0           # gallery-dl: okunan dosya sayısı (sayfalama dosya sırasıyla)
+        self.pending = []               # gelmiş ama henüz gösterilmemiş gönderiler (alttaki okla açılır)
+        self.want = social.STEP
+        self.cursor = ""                # Instagram: sonraki sayfanın imleci
+        self.uid = ""                   # Instagram: kullanıcı numarası
+        self.plain = False              # akış boş döndü: hata metni için bir kez toplu biçimde sorulur
         self.more = True
         self.loading = False
         self.proc = None
@@ -489,6 +509,17 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         self.grid.verticalScrollBar().valueChanged.connect(self._maybe_more)
         self.grid.verticalScrollBar().rangeChanged.connect(lambda *_a: self._maybe_more())
         lay.addWidget(self.grid, 1)
+        # ---- "5 tane daha" oku
+        self.btn_more = QPushButton("")
+        self.btn_more.setObjectName("Pill")
+        self.btn_more.setFixedSize(72, 34)
+        self.btn_more.setIconSize(QSize(24, 24))
+        self.btn_more.setStyleSheet("padding: 0; min-width: 70px; text-align: center;")
+        self.btn_more.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_more.setToolTip(t("pf_more", n=social.STEP))
+        self.btn_more.clicked.connect(self.show_more)
+        self.btn_more.hide()
+        lay.addWidget(self.btn_more, 0, Qt.AlignmentFlag.AlignHCenter)
         # ---- alt çubuk
         self.lbl_status = QLabel("")
         self.lbl_status.setObjectName("Secondary")
@@ -602,6 +633,7 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         self.cmb_q.setVisible(mode != "audio")
         for w in (self.cmb_mode, self.cmb_q, self.btn_all, self.btn_none, self.cmb_c, self.btn_back):
             w.setEnabled(not self.downloading)
+        self._sync_more()
         need_login = self.info["site"] in social.LOGIN_SITES and not self.cookies()
         self.lbl_login.setVisible(need_login)
 
@@ -643,6 +675,8 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
             return
         self._stop()
         self.items, self.by_id = [], {}
+        self.pending, self.want = [], social.STEP
+        self.cursor, self.uid, self.plain = "", "", False
         self.loaded_files = 0
         self.more = True
         self.grid.clear()
@@ -653,11 +687,60 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
     def _stop(self):
         if self.proc is not None:
             p, self.proc = self.proc, None
-            p.kill()
+            _kill_tree(p)
             p.waitForFinished(1000)
         self.loading = False
 
+    def stepped(self):
+        """Gönderiler 5'er 5'er mi açılır? Hikâyeler, öne çıkanlar ve panolar bir kerede listelenir."""
+        k = self.tab_key()
+        return k not in ("stories", "highlights") and (k != "boards" or self.sub is not None)
+
+    def show_more(self):
+        """Alttaki ok: 5 gönderi daha. Elde hazır varsa anında açılır; azaldıysa sonraki sayfa arkada istenir."""
+        if self.downloading:
+            return
+        self.want = len(self.items) + social.STEP
+        self._reveal()
+        if self.more and len(self.pending) < social.STEP:
+            self.load_more()
+        self._list_status()
+        QTimer.singleShot(0, self.grid.scrollToBottom)
+
+    def _reveal(self):
+        while self.pending and (not self.stepped() or len(self.items) < self.want):
+            it = self.pending.pop(0)
+            self.items.append(it)
+            li = QListWidgetItem()
+            li.setData(Qt.ItemDataRole.UserRole, len(self.items) - 1)   # sözlük kopyalanır: sıra tutulur
+            li.setToolTip(it.get("title") or "")
+            self.grid.addItem(li)
+            it["_li"] = li
+
+    def _waiting(self):
+        """Kullanıcının istediği gönderiler henüz gelmedi mi? (arkada önden yükleme bekletmez)"""
+        return self.loading and (not self.stepped() or len(self.items) < self.want)
+
+    def _sync_more(self):
+        self.btn_more.setVisible(self.stepped() and bool(self.items) and bool(self.pending or self.more))
+        self.btn_more.setEnabled(not self.downloading and not self._waiting())
+        self.btn_more.setIcon(icons.icon("expand_more", color("text2" if self._waiting() else "text"), 24))
+
+    def _list_status(self):
+        if not self.downloading:
+            if self._waiting():
+                self.set_status(t("pf_loading"))
+            elif self.items:
+                key = {"highlights": "pf_loaded_hl", "boards": "pf_loaded_boards"}.get(self.tab_key(), "pf_loaded")
+                if self.sub:
+                    key = "pf_loaded_sub" if self.tab_key() == "highlights" else "pf_loaded"
+                self.set_status(t(key, n=len(self.items))
+                                + ("" if self.more or self.pending else "  ·  " + t("pf_all_loaded")))
+        self._sync_more()
+
     def _maybe_more(self, *_a):
+        if self.stepped():
+            return                       # yalnızca okla
         sb = self.grid.verticalScrollBar()
         if self.more and not self.loading and not self.downloading and sb.value() >= sb.maximum() - 400:
             self.load_more()
@@ -667,26 +750,34 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
             return
         tool = self.info["tool"]
         self.loading = True
-        self.set_status(t("pf_loading"))
+        self._list_status()
+        stream = tool == "gallery" and self.stepped() and not self.plain
+        paged = stream and self.info["site"] == "instagram"
 
         def go():
             if self._closing:
                 return
             url = self._list_url()
             p = _process(self)
-            self.buf, self.out = "", ""
-            if tool == "gallery":
+            self.buf, self.out, self.err = "", "", ""
+            self.stream, self.next_cursor = stream, ""
+            if paged:
+                cmd = social.gallery_stream_command(social.ig_page_url(url, self.uid), 0, 0, self.cookies(),
+                                                    self.cursor)
+            elif stream:
+                start = self.loaded_files + 1
+                cmd = social.gallery_stream_command(url, start, start + social.PAGE * 2 - 1, self.cookies())
+            elif tool == "gallery":
                 start = self.loaded_files + 1
                 cmd = social.gallery_list_command(url, start, start + social.PAGE * 2 - 1, self.cookies())
             else:
-                start = len(self.items) + 1
+                start = len(self.items) + len(self.pending) + 1
                 cmd = social.profile_command(url, start, start + social.PAGE - 1, self.cookies())
-            self._page_start_n = len(self.items)
+            self._page_start_n = len(self.items) + len(self.pending)
+            self._page_files = 0
             p.setProcessChannelMode(p.ProcessChannelMode.SeparateChannels)
             p.readyReadStandardOutput.connect(lambda: self._read(p))
-            p.readyReadStandardError.connect(
-                lambda: setattr(self, "out", (self.out + bytes(p.readAllStandardError()).decode(
-                    "utf-8", "replace"))[-8000:]))
+            p.readyReadStandardError.connect(lambda: self._read_err(p))
             p.finished.connect(lambda *_a: self._page_done(p))
             p.errorOccurred.connect(lambda e: self._page_done(p) if e == p.ProcessError.FailedToStart else None)
             self.proc = p
@@ -697,13 +788,51 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         if self.proc is not p:
             return
         data = bytes(p.readAllStandardOutput()).decode("utf-8", "replace")
-        if self.info["tool"] == "gallery":
+        if self.info["tool"] == "gallery" and not self.stream:
             self.buf += data                    # tek JSON dizisi: bitince okunur
             return
         self.buf += data
         *lines, self.buf = self.buf.split("\n")
+        self._lines(lines)
+
+    def _lines(self, lines):
+        if self.stream:
+            msgs = []
+            for ln in lines:
+                try:
+                    msgs.append(json.loads(ln))
+                except ValueError:
+                    continue
+            self._add_gallery(msgs)
+        else:
+            for ln in lines:
+                self._line(ln)
+        self._list_status()
+
+    def _read_err(self, p):
+        if self.proc is not p:
+            return
+        self.err += bytes(p.readAllStandardError()).decode("utf-8", "replace")
+        *lines, self.err = self.err.split("\n")
         for ln in lines:
-            self._line(ln)
+            if "[debug]" not in ln:
+                self.out = (self.out + ln + "\n")[-8000:]
+            elif self.stream and self.info["site"] == "instagram" and not self.next_cursor:
+                self.next_cursor = social.stream_cursor(ln) or ""
+                if self.next_cursor:      # sayfa bitti: araç sonraki isteğe geçmeden durdur (kalan satırlar okunsun)
+                    QTimer.singleShot(300, lambda: self._page_done(p))
+
+    def _add_gallery(self, data):
+        posts, n = social.parse_gallery_json(data, self.info["site"],
+                                             split=self.sub is not None and self.tab_key() == "highlights")
+        if self.stream and not self.uid:
+            self.uid = next((str(m[-1]["user"]["id"]) for m in data
+                             if isinstance(m[-1], dict) and isinstance(m[-1].get("user"), dict)
+                             and str(m[-1]["user"].get("id") or "").isdigit()), "")
+        for it in posts:
+            self._add(it)
+        self.loaded_files += n
+        self._page_files += n
 
     def _line(self, ln):
         r = social.parse_profile_line(ln, self.info["site"])
@@ -722,34 +851,47 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
             old["media"] = old.get("media", []) + it.get("media", [])
             if it.get("kind") == "video":
                 old["kind"] = "video"
+            old["thumb"] = old.get("thumb") or it.get("thumb", "")
+            self.grid.viewport().update()
             return
-        self.items.append(it)
         self.by_id[it["id"]] = it
-        li = QListWidgetItem()
-        li.setData(Qt.ItemDataRole.UserRole, len(self.items) - 1)   # sözlük kopyalanır: sıra tutulur
-        li.setToolTip(it.get("title") or "")
-        self.grid.addItem(li)
-        it["_li"] = li
+        self.pending.append(it)
+        self._reveal()
 
     def _page_done(self, p):
         if self.proc is not p:
             return
-        self.proc = None
         try:
+            self._read_err(p)
             self.buf += bytes(p.readAllStandardOutput()).decode("utf-8", "replace")
-            self.out += bytes(p.readAllStandardError()).decode("utf-8", "replace")
+            self.out += "" if "[debug]" in self.err else self.err
         except RuntimeError:
             pass
-        if self.info["tool"] == "gallery":
-            posts, n = social.parse_gallery_json(self.buf, self.info["site"], split=self.sub is not None and self.tab_key() == "highlights")
-            for it in posts:
-                self._add(it)
-            self.loaded_files += n
-            self.more = n >= social.PAGE * 2
+        self.proc = None
+        if p.state() != p.ProcessState.NotRunning:
+            _kill_tree(p)
+        failed = False
+        if self.stream:
+            self._lines(self.buf.split("\n"))
+            new = len(self.items) + len(self.pending) - self._page_start_n
+            if not self.by_id:           # hiç gönderi yok: akış biçimi hatayı yazmaz, toplu biçimde bir kez daha sor
+                self.plain, self.loading = True, False
+                self.load_more()
+                return
+            if self.info["site"] == "instagram":
+                failed = bool(self.cursor) and not new and not self.next_cursor
+                if not failed:           # hata: imleç durur, oka yeniden basınca aynı yerden denenir
+                    self.cursor = self.next_cursor
+                    self.more = bool(self.cursor)
+            else:
+                self.more = self._page_files >= social.PAGE * 2
+        elif self.info["tool"] == "gallery":
+            self._add_gallery(social._load_json(self.buf))
+            self.more = self._page_files >= social.PAGE * 2
         else:
-            for ln in self.buf.split("\n"):
-                self._line(ln)
-            self.more = len(self.items) - self._page_start_n >= social.PAGE
+            self._lines(self.buf.split("\n"))
+            self.more = len(self.items) + len(self.pending) - self._page_start_n >= social.PAGE
+        grew = len(self.items) + len(self.pending) > self._page_start_n
         self.buf_all, self.buf = self.buf, ""
         self.loading = False
         if not self.items:
@@ -768,12 +910,15 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
             self.set_status(t(empty) + ("\n" + (login or t(hint)) if hint or login else "")
                             + ("\n" + err[:300] if err else ""))
         else:
-            key = {"highlights": "pf_loaded_hl", "boards": "pf_loaded_boards"}.get(self.tab_key(), "pf_loaded")
-            if self.sub:
-                key = "pf_loaded_sub" if self.tab_key() == "highlights" else "pf_loaded"
-            self.set_status(t(key, n=len(self.items)) + ("" if self.more else "  ·  " + t("pf_all_loaded")))
+            self._list_status()
+            if failed and len(self.items) < self.want:
+                self.set_status(t("pf_more_failed"))
         self._show_head()
         self._sync()
+        if self.stepped():
+            if self.more and grew and len(self.items) < self.want:
+                self.load_more()         # sayfada 5 gönderi yoktu (çok fotoğraflı gönderiler)
+            return
         QTimer.singleShot(50, self._maybe_more)    # ekran dolmadıysa bir sayfa daha
 
     def _show_head(self):
