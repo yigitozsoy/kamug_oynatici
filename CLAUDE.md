@@ -307,6 +307,16 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   kapatılır (`_kill_tree`; tek dosyalık exe'de `kill()` alt süreci bırakır), devamı `cursor=` + `id:<numara>` ile tek istek.
   **Görüntüleyici zemini:** `theme.media_bg()` koyu temada siyah (video gibi); görsel ve 3D onu kullanır. Kenar okları
   her türde tam yüksekliğin ortasında, daire yarı opak koyu gri (`paint_arrow`).
+- **Bulut depolama (cloud.py, cloud_dialog.py):** `cloud.site_of(url)` 10 siteyi tanır (Google Drive, Mega, Dropbox,
+  OneDrive, MediaFire, Gofile, Cloud Mail.ru, Yandex Disk, pCloud, Pixeldrain) → `window.open_cloud` → `CloudDialog`
+  (dosya listesi; seç, indir, klasöre gir, video/ses akış, görsel `cloud_cache`'ten). `cloud.py` Qt'siz, urllib ile, hesapsız;
+  her site bir `Site` sınıfı (`list`, `direct`, gerekirse `decryptor` / `open` / `fetch`). Mega'nın AES'i Windows `bcrypt.dll`
+  (ctypes) + numpy, ek kütüphane yok. Gofile gallery-dl ile (site belirteci sık değişiyor). OneDrive: kişisel hesap
+  paylaşımları ("Badger" misafir belirteci); SharePoint / iş hesabı yok. Google Drive klasörü `embeddedfolderview`'dan:
+  boyut ve tarih gelmez. Dropbox küçük resmi `?size=256x256&size_mode=3` ister. Python'un görmediği kök sertifika
+  `_learn_root` ile Windows'a indirtilir (pCloud), doğrulama kapatılmaz. Pencere kapanınca indirme gizli sürer.
+  Gerçek linkle denendi (2026-12-24): Drive, Mega klasörü, Dropbox, OneDrive, Mail.ru, Yandex, Pixeldrain. **Denenmedi**
+  (çalışan herkese açık link bulunamadı, yalnızca "bulunamadı" yanıtı görüldü): MediaFire, Gofile, pCloud, parolalı paylaşım.
 - **Transkript ve OCR (transcript.py, screen_text.py, transcript_panel.py, yazit_export.py; varsayılan kapalı,
   `transcript_enabled`):** bilgi çubuğunda "Transkript" düğmesi → sağ panelde (`self.right`, `_tr_panel`) sekmeler
   Konuşma | Ekrandaki yazılar, satıra tıklayınca o ana gider, `_tick` → `set_time`. Konuşma: whisper.cpp **b5907 CPU**

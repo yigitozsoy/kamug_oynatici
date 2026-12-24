@@ -915,7 +915,11 @@ class DownloadDialog(ThemedDialog):
             self.lbl_info.setText("")
             self._show_list(False)
             return
-        from . import social
+        from . import cloud, social
+        if cloud.site_of(url):
+            self._show_list(False)
+            self.lbl_info.setText(t("cl_is_cloud"))
+            return
         if social.profile_info(url):
             self._show_list(False)
             self.lbl_info.setText(t("pf_is_profile"))
@@ -1123,14 +1127,18 @@ class DownloadDialog(ThemedDialog):
         url = self._url()
         if not url or self._installing:
             return
-        from . import social
-        if social.profile_info(url):
+        from . import cloud, social
+        if social.profile_info(url) or cloud.site_of(url):
             self._start(True)
         else:
             self._download_only()
 
     def _download_only(self):
         """İndir (açmadan). Oynatma listesi gösteriliyorsa seçilenler, değilse kutudaki link(ler) sıraya girer."""
+        from . import cloud
+        if cloud.site_of(self._url()):
+            self._start(False)
+            return
         if self.list_mode or self._want_list():
             self._start(False)
             return
@@ -1141,9 +1149,9 @@ class DownloadDialog(ThemedDialog):
         if not url:
             return
         self._save_prefs()
-        from . import social
-        if social.profile_info(url) or (open_after and ytdl.photo_first(url)):
-            self.accept()                      # profil: ızgara; fotoğraf gönderisi: önizleme penceresi
+        from . import cloud, social
+        if cloud.site_of(url) or social.profile_info(url) or (open_after and ytdl.photo_first(url)):
+            self.accept()                      # bulut: dosya listesi; profil: ızgara; fotoğraf: önizleme penceresi
             self.win.open_link_dialog(url)
             return
         if self._want_list() or self.list_mode:
@@ -1164,6 +1172,10 @@ class DownloadDialog(ThemedDialog):
         url = self._url()
         if not url:
             return
+        from . import cloud
+        if cloud.site_of(url):
+            self._start(True)
+            return
         self._save_prefs()
         cookies = self.cmb_c.currentData() or ""
         cookies = "" if cookies == "file" else cookies
@@ -1175,9 +1187,15 @@ class DownloadDialog(ThemedDialog):
 
     # ------------------------------------------------------------------ indirme sırası
     def _enqueue(self, urls, open_after=False):
-        from . import social
+        from . import cloud, social
         urls = [u for u in urls if u]
         if not urls:
+            return
+        for u in [u for u in urls if cloud.site_of(u)]:      # bulut linkleri kendi penceresinde seçilerek iner
+            self.win.open_cloud(u)
+            urls.remove(u)
+        if not urls:
+            self.ed_url.clear()
             return
         self._save_prefs()
         batch = {"open": open_after, "jobs": []}

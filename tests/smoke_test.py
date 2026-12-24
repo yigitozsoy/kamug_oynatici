@@ -729,6 +729,119 @@ def _stream_core():
         prefs.data["info_layout"] = old
 
 
+@check("bulut depolama: link tanıma, güvenli dosya adı, Mega şifresi, site yanıtları")
+def _cloud_parse():
+    import base64
+    import json
+    from kamug import cloud
+    for url, site in {
+        "https://drive.google.com/drive/folders/1dQ4sx0-__Nvg65?usp=sharing": "gdrive",
+        "https://drive.google.com/file/d/0ByeS4oOUV/view": "gdrive",
+        "https://docs.google.com/document/d/1abc/edit": "gdrive",
+        "https://mega.nz/folder/abcd1234#key_key": "mega", "https://mega.nz/#F!abcd!key": "mega",
+        "https://www.dropbox.com/scl/fo/a/b?rlkey=c&dl=0": "dropbox", "https://1drv.ms/f/s!Abc": "onedrive",
+        "https://www.mediafire.com/folder/abc/ad": "mediafire", "https://gofile.io/d/AbCd": "gofile",
+        "https://cloud.mail.ru/public/AbCd/EfGh": "mailru", "https://disk.yandex.com.tr/d/abc": "yandex",
+        "https://u.pcloud.link/publink/show?code=XZabc": "pcloud", "https://pixeldrain.com/l/abc": "pixeldrain",
+        "https://www.youtube.com/watch?v=aaaaaaaaaaa": None, "https://ornek.com/?u=https://mega.nz/file/a#b": None,
+        "https://www.instagram.com/biri/": None, "https://mega.nz/": None}.items():
+        assert cloud.site_of(url) == site, (url, cloud.site_of(url))
+    assert cloud.file_name("../../a:b?.txt") == ".._.._a_b_.txt" and cloud.file_name("..") == "dosya"
+    assert cloud.file_name("CON.txt") == "_CON.txt" and cloud.file_name("x" * 300 + ".mp4").endswith("x.mp4")
+    # AES-CTR: NIST SP 800-38A F.5.1; ortadan başlayan parça da aynı sonucu vermeli
+    key, iv = bytes.fromhex("2b7e151628aed2a6abf7158809cf4f3c"), bytes.fromhex("f0f1f2f3f4f5f6f7")
+    aes = cloud.Aes(key)
+    assert aes.encrypt(bytes.fromhex("6bc1bee22e409f96e93d7e117393172a")).hex() == "3ad77bb40d7a3660a89ecaf32466ef97"
+    data = bytes(range(256)) * 4
+    enc = aes.ctr(iv, data, 0)
+    assert enc != data and aes.ctr(iv, enc, 0) == data and aes.ctr(iv, enc[37:500], 37) == data[37:500]
+    try:
+        cloud.open_link("https://mega.nz/folder/abcd1234")
+        raise AssertionError("anahtarsız Mega linki kabul edildi")
+    except cloud.CloudError as e:
+        assert e.code == "key"
+    page = ('<div class="flip-entries"><div class="flip-entry" id="entry-1a"><a href="https://drive.google.com/drive/'
+            'folders/1a"><div class="flip-entry-title">Klasör &amp; 1</div></a></div><div class="flip-entry" id="entry-2">'
+            '<a href="https://docs.google.com/document/d/2b/edit"><div class="flip-entry-title">Not</div></a></div></div>')
+    a, b = cloud.GDrive.parse(page)
+    assert (a["name"], a["dir"], a["id"]) == ("Klasör & 1", True, "1a") and (b["name"], b["dir"]) == ("Not.docx", False)
+    f = cloud.MediaFire.parse_files([{"quickkey": "k", "filename": "a.mp4", "size": "12", "created": "2024-01-02 03:04:05",
+                                      "links": {"normal_download": "https://m/f"}}])[0]
+    assert (f["size"], f["date"], f["page"]) == (12, "2024-01-02", "https://m/f")
+    link = "https://download1.mediafire.com/x/a.mp4"
+    assert cloud.MediaFire.parse_page(f'<a data-scrambled-url="{base64.b64encode(link.encode()).decode()}">') == link
+    assert cloud.MediaFire.parse_page(f'<a class="x" href="{link}">') == link
+    title, items = cloud.Gofile.parse(json.dumps([
+        [2, {"name": "Kök"}], [3, "https://s/a", {"id": "1", "name": "a.zip", "size": 5}],
+        [6, "https://gofile.io/d/2", {"id": "2", "name": "alt"}]]))
+    assert title == "Kök" and [(i["name"], i["dir"]) for i in items] == [("a.zip", False), ("alt", True)]
+    try:
+        cloud.Gofile.parse('[[-1, {"error": "AuthorizationError", "message": "Password required"}]]')
+        raise AssertionError
+    except cloud.CloudError as e:
+        assert e.code == "password"
+    p = cloud.PCloud("https://e.pcloud.link/publink/show?code=XZa")
+    p.meta = {"isfolder": True, "name": "Kök", "contents": [
+        {"isfolder": True, "folderid": 7, "name": "alt", "contents": [
+            {"fileid": 9, "name": "b.jpg", "size": 3, "modified": "Wed, 02 Oct 2024 14:29:11 +0000"}]}]}
+    top = p.list()[1][0]
+    assert p.api.startswith("https://eapi") and p.list(top)[0] == "alt" and p.list(top)[1][0]["date"] == "2024-10-02"
+
+
+@check("bulut depolama: indirme (kopunca sürer), klasör gezme, iptal, aynı dosya yeniden inmez")
+def _cloud_download():
+    import threading as th
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from kamug import cloud
+    body, hits = os.urandom(900_000), []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *_a):
+            pass
+
+        def do_GET(self):
+            rng = self.headers.get("Range")
+            hits.append(rng)
+            if self.path == "/page":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write(b"<html>")
+                return
+            start = int(rng[6:-1]) if rng else 0
+            self.send_response(206 if rng else 200)
+            self.send_header("Content-Length", str(len(body) - start))
+            self.end_headers()
+            self.wfile.write(body[start:start + 500_000] if not rng else body[start:])   # ilk istek yarıda kopar
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    th.Thread(target=srv.serve_forever, daemon=True).start()
+
+    class Fake(cloud.Site):
+        def list(self, folder=None):
+            return "Kök", [cloud._item("a", "../a.bin", size=len(body))]
+
+        def direct(self, item):
+            return f"http://127.0.0.1:{srv.server_port}/{item['id']}", {}
+    try:
+        s, out = Fake("x"), os.path.join(TMP, "bulut")
+        it, sub = next(iter(cloud.walk(s, cloud._item("d", "Alt", True))))
+        path = cloud.download(s, it, os.path.join(out, sub))
+        assert os.path.dirname(path) == os.path.join(out, "Alt") and open(path, "rb").read() == body, path
+        assert len(hits) == 2 and hits[1], hits
+        assert "ZoneId=3" in open(path + ":Zone.Identifier").read()
+        assert cloud.download(s, it, os.path.join(out, sub)) == path and len(hits) == 2      # zaten var
+        for bad, err in ((dict(id_="page", name="b.bin"), cloud.CloudError), (dict(id_="c", name="c.bin"), cloud.Cancelled)):
+            try:
+                cloud.download(s, cloud._item(**bad), out, cancelled=lambda: err is cloud.Cancelled)
+                raise AssertionError(bad)
+            except err:
+                pass
+        assert os.listdir(out) == ["Alt"], os.listdir(out)            # yarım dosya kalmaz
+    finally:
+        srv.shutdown()
+
+
 @check("Instagram listesi: sayfa imleci, kullanıcı numaralı link, akış komutu")
 def _ig_stream():
     from kamug import social
@@ -1755,6 +1868,69 @@ def gui_tests(done):
         assert d.lbl_count.text() == "3 / 3" and not d.btn_next.isEnabled()
         assert d.lbl_title.text() == "Collage", d.lbl_title.text()
         d.close()
+
+    @step(10, "bulut penceresi: sahte site listeleniyor")
+    def _():
+        import shutil
+        from kamug import cloud, cloud_dialog as cd
+        out = os.path.join(TMP, "bulut_gui")
+
+        class Fake(cloud.Site):
+            def list(self, folder=None):
+                if folder:
+                    return folder["name"], [cloud._item("s", "alt.txt", size=4)]
+                return "Paylaşım", [cloud._item("10", "10.txt", size=4), cloud._item("2", "2.txt", size=4),
+                                    cloud._item("k", "Klasör", True), cloud._item("img", "resim.png")]
+        state["cl_old"] = (cloud.open_link, cloud.download, cd.prefs.get("pf_folder"))
+
+        def fake_download(s, item, folder, progress=None, cancelled=None):
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, cloud.file_name(item["name"]))
+            if item["id"] == "img":
+                shutil.copy(M("image.png"), path)
+            else:
+                with open(path, "w") as f:
+                    f.write("abcd")
+            return path
+        cloud.open_link = lambda url, password="": Fake(url)
+        cloud.download = fake_download
+        cd.prefs.set("pf_folder", out)
+        w.open_link_dialog("https://pixeldrain.com/l/abc")
+        d = state["cl"] = w._cloud_windows[-1]
+        d.move(-3000, -3000)
+
+    @step(500, "bulut penceresi: klasör üstte, doğal sıra; seç ve indir, çift tıkla aç")
+    def _():
+        d = state["cl"]
+        assert [i["name"] for i in d.items] == ["Klasör", "2.txt", "10.txt", "resim.png"], d.items
+        d._clicked(d.items[0]["row"], 0)
+        d._clicked(d.items[1]["row"], 0)
+        assert len(d.selected()) == 2 and "(2)" in d.btn_go.text()
+        d._clicked(d.items[3]["row"], 0)
+        d._double(d.items[3]["row"], 0)             # çift tıklama seçimi değiştirmez
+        assert len(d.selected()) == 2
+        d._go()
+        assert d.batch is not None
+
+    @step(900, "bulut penceresi: indi, seçim temizlendi, klasöre girildi")
+    def _():
+        d = state["cl"]
+        base = os.path.join(TMP, "bulut_gui", "Paylaşım")
+        assert d.batch is None and sorted(os.listdir(base)) == ["2.txt", "Klasör"], d.lbl_status.text()
+        assert os.listdir(os.path.join(base, "Klasör")) == ["alt.txt"] and not d.selected()
+        assert w.current.path.endswith("resim.png"), w.current.path
+        d._double(d.items[0]["row"], 0)
+
+    @step(400, "bulut penceresi: klasörün içi ve geri")
+    def _():
+        from kamug import cloud, cloud_dialog as cd
+        d = state["cl"]
+        assert [i["name"] for i in d.items] == ["alt.txt"] and d.btn_back.isVisibleTo(d)
+        assert cd.prefs.get("link_recent")[0][:2] == ["pixeldrain", "Paylaşım"]
+        d.close()
+        cloud.open_link, cloud.download, old = state["cl_old"]
+        cd.prefs.set("pf_folder", old)
+        w.open_paths([M("image.png")])
 
     @step(10, "dizi penceresine dönüş")
     def _():

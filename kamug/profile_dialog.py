@@ -1165,11 +1165,11 @@ class ProfileDialog(_ToolMixin, ThemedDialog):
         super().keyPressEvent(e)
 
 
-def stream_direct(win, url, title, site, audio=False, page=""):
+def stream_direct(win, url, title, site, audio=False, page="", headers=None):
     """Sitenin doğrudan dosya adresini (hikâye videosu, collage müziği) kamug'da indirmeden oynatır.
     page: gönderinin sayfası (bilgi çubuğundaki "İndir" ve "Linki kopyala" onu kullanır)."""
     info = {"page": page or url, "title": title or url, "url": url, "audio": None,
-            "headers": {"User-Agent": social.THUMB_UA, "Referer": social.REFERERS.get(site, "")},
+            "headers": {"User-Agent": social.THUMB_UA, "Referer": social.REFERERS.get(site, ""), **(headers or {})},
             "video": not audio, "duration_ms": -1, "width": 0, "height": 0, "thumb": "", "live": False}
     win._start_stream(info)
     win.raise_()

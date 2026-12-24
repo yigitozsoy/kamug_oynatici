@@ -1,16 +1,16 @@
 """Linkten aç penceresi: solda sade boş alan / son açılanlar, sağda Düzenle kartı tarzında yüzen giriş paneli
-ve siyah-beyaz platform simgeleri (YouTube, TikTok, Instagram, Pinterest, X, Reddit)."""
+ve siyah-beyaz platform simgeleri (YouTube, TikTok, Instagram, Pinterest, X, Reddit, bulut depolama)."""
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtWidgets import (QApplication, QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
                              QVBoxLayout, QWidget)
 
-from . import icons, social, ytdl
+from . import cloud, icons, social, ytdl
 from .config import prefs
 from .i18n import t
 from .theme import theme, color
 from .widgets import ThemedDialog, Divider
 
-SITES = ("link",) + social.USER_SITES
+SITES = ("link",) + social.USER_SITES + ("cloud",)       # cloud: Google Drive, Mega… (yalnızca link)
 SITE_ICONS = {
     "link": "link",
     "youtube": "brand_youtube",
@@ -20,13 +20,20 @@ SITE_ICONS = {
     "x": "brand_x",
     "twitter": "brand_x",
     "reddit": "brand_reddit",
+    "cloud": "cloud",
+    **{s: "cloud" for s in cloud.SITE_NAMES},
 }
 RECENT_MAX = 12
 
 
-def add_recent(url):
-    """Açılan profil "Son açılanlar"a (en yeni önde, tekrar yok)."""
-    info = social.profile_info(url)
+def site_name(site):
+    return t("ln_link") if site == "link" else t("ln_cloud") if site == "cloud" else \
+        social.SITE_NAMES.get(site) or cloud.SITE_NAMES.get(site, site)
+
+
+def add_recent(url, named=None):
+    """Açılan profil "Son açılanlar"a (en yeni önde, tekrar yok). named: (site, ad) bulut klasörü için."""
+    info = {"site": named[0], "user": named[1]} if named else social.profile_info(url)
     if not info:
         return
     rec = [r for r in (prefs.get("link_recent", []) or []) if isinstance(r, list) and len(r) == 3]
@@ -122,11 +129,10 @@ class LinkDialog(ThemedDialog):
             b = QPushButton(card)
             b.setObjectName("RatioTile")
             b.setCheckable(True)
-            b.setFixedSize(40, 38)
+            b.setFixedSize(35, 36)
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            tip = t("ln_link") if s == "link" else social.SITE_NAMES[s]
-            b.setToolTip(tip)
+            b.setToolTip(site_name(s))
             theme.icon(b, SITE_ICONS.get(s, "link"), "text", 19)
             b.clicked.connect(lambda _c=False, s=s: self.set_site(s))
             self.group.addButton(b)
@@ -201,8 +207,8 @@ class LinkDialog(ThemedDialog):
         self.btns[site].setChecked(True)
         self.ed.setPlaceholderText(t("ln_ph_" + site))
         self.hero_icon.setPixmap(icons.pixmap(SITE_ICONS.get(site, "link"), color("text2"), 48))
-        self.hero_title.setText(t("yt_open_link") if site == "link" else social.SITE_NAMES[site])
-        self.hero_sub.setText(t("ln_ph_" + site))
+        self.hero_title.setText(t("yt_open_link") if site == "link" else site_name(site))
+        self.hero_sub.setText(", ".join(cloud.SITE_NAMES.values()) if site == "cloud" else t("ln_ph_" + site))
         self._err("")
         self.ed.setFocus()
 
@@ -228,7 +234,7 @@ class LinkDialog(ThemedDialog):
         for i, (site, user, url) in enumerate(rec):
             b = QPushButton("  " + user)
             b.setObjectName("Chip")
-            b.setToolTip(f"{social.SITE_NAMES.get(site, site)} · {url}")
+            b.setToolTip(f"{site_name(site)} · {url}")
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             theme.icon(b, SITE_ICONS.get(site, "link"), "text2", 14)
             b.clicked.connect(lambda _c=False, u=url: self._go(u))
@@ -247,7 +253,7 @@ class LinkDialog(ThemedDialog):
         url = ytdl.find_url(text)          # hangi site seçili olursa olsun yapıştırılan link geçerli
         if url:
             return url, ""
-        if self.site == "link":
+        if self.site in ("link", "cloud"):
             return None, "ln_bad_link"
         url = social.profile_url(self.site, text)
         return (url, "") if url else (None, "ln_bad_name")

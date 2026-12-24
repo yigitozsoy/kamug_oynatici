@@ -2766,7 +2766,10 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         return True
 
     def open_link_dialog(self, url=""):
-        from . import social, ytdl
+        from . import cloud, social, ytdl
+        if url and cloud.site_of(url):
+            self.open_cloud(url)
+            return
         if url and social.profile_info(url):
             self.open_profile(url)
             return
@@ -2818,6 +2821,20 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self._profile_windows = [w for w in getattr(self, "_profile_windows", []) if w.isVisible()] + [d]
         d.show()
 
+    def open_cloud(self, url):
+        """Bulut depolama linki (Google Drive, Mega…): dosya listesi. Aynı link açıksa (ya da arka planda iniyorsa)
+        o pencere öne gelir."""
+        from PyQt6 import sip
+        from .cloud_dialog import CloudDialog
+        wins = self._cloud_windows = [w for w in getattr(self, "_cloud_windows", []) if not sip.isdeleted(w)]
+        d = next((w for w in wins if w.url == url and not w._closing), None)
+        if d is None:
+            d = CloudDialog(self, url)
+            wins.append(d)
+        d.show()
+        d.raise_()
+        d.activateWindow()
+
     def open_post(self, url):
         """Fotoğraf gönderisi (TikTok collage, Pinterest…): fotoğraflar + müzik önizlemesi, parça parça indirme."""
         from .profile_dialog import PostDialog
@@ -2825,8 +2842,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
 
     def open_link(self, url):
         """Ctrl+V / sürükleme: tercihe göre indirme penceresi ya da doğrudan izle."""
-        from . import social, ytdl
-        if prefs.get("yt_link_action", "ask") == "stream" and ytdl.installed() and not ytdl.playlist_only(url) \
+        from . import cloud, social, ytdl
+        if prefs.get("yt_link_action", "ask") == "stream" and not cloud.site_of(url) and ytdl.installed() and not ytdl.playlist_only(url) \
                 and not ytdl.photo_first(url) and not social.profile_info(url):
             self.play_stream(url)
         else:
@@ -2948,6 +2965,9 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         """Akış adresinin süresi dolmuş olabilir (YouTube ~6 saat): bir kez yeniden çöz, aynı yerden sürdür."""
         cur = self.current
         if cur is None or not cur.is_stream or cur.retried or cur.live:
+            return False
+        from . import cloud
+        if cloud.site_of(cur.path):         # sayfa bir klasör: yt-dlp dosyayı bulamaz
             return False
         pos = self.engine.get_time() if self.engine else 0
         cur.retried = True
