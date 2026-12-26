@@ -199,6 +199,683 @@ def _models():
     assert img.width() == 160 and img.pixelColor(80, 45) != img.pixelColor(2, 2), "küçük resim boş"
 
 
+@check("Draco sıkıştırılmış GLB (geometri + normal + UV doku)")
+def _draco_glb():
+    import io
+    import json
+    import struct
+    import DracoPy
+    from PIL import Image
+    from kamug.model_io import load_model, render_preview
+
+    pts = np.array([[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]], dtype=np.float32)
+    faces = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32)
+    uv = np.array([[0, 1], [1, 1], [1, 0], [0, 0]], dtype=np.float64)
+    nrm = np.array([[0, 0, 1], [0, 0, 1], [0, 0, 1], [0, 0, 1]], dtype=np.float64)
+    draco_buf = DracoPy.encode(pts, faces=faces, tex_coord=uv, normals=nrm)
+    dec = DracoPy.decode(draco_buf)
+    uid = {0: "POSITION", 1: "NORMAL", 3: "TEXCOORD_0"}
+    d_attrs = {uid[a["attribute_type"]]: a["unique_id"] for a in dec.attributes if a.get("attribute_type") in uid}
+
+    pbuf = io.BytesIO()
+    Image.new("RGB", (32, 32), (220, 40, 40)).save(pbuf, format="PNG")
+    png = pbuf.getvalue()
+    d_pad = draco_buf + b"\x00" * (-len(draco_buf) % 4)
+    binb = d_pad + png + b"\x00" * (-(len(d_pad) + len(png)) % 4)
+    js = {
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["KHR_draco_mesh_compression"],
+        "extensionsRequired": ["KHR_draco_mesh_compression"],
+        "buffers": [{"byteLength": len(binb)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": len(draco_buf)},
+            {"buffer": 0, "byteOffset": len(d_pad), "byteLength": len(png)},
+        ],
+        "accessors": [
+            {"componentType": 5126, "count": 4, "type": "VEC3"},
+            {"componentType": 5126, "count": 4, "type": "VEC3"},
+            {"componentType": 5126, "count": 4, "type": "VEC2"},
+            {"componentType": 5125, "count": 6, "type": "SCALAR"},
+        ],
+        "images": [{"bufferView": 1, "mimeType": "image/png"}],
+        "textures": [{"source": 0}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+        "meshes": [{"primitives": [{
+            "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2},
+            "indices": 3, "material": 0,
+            "extensions": {"KHR_draco_mesh_compression": {"bufferView": 0, "attributes": d_attrs}},
+        }]}],
+        "nodes": [{"mesh": 0, "translation": [2, 0, 0]}],
+        "scenes": [{"nodes": [0]}], "scene": 0,
+    }
+    jb = json.dumps(js).encode()
+    jb += b" " * (-len(jb) % 4)
+    p = os.path.join(TMP, "draco_tex.glb")
+    with open(p, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(jb) + 8 + len(binb)))
+        f.write(struct.pack("<I4s", len(jb), b"JSON") + jb)
+        f.write(struct.pack("<I4s", len(binb), b"BIN\0") + binb)
+    m = load_model(p)
+    assert m.triangles == 2 and abs(m.bmin[0] - 2.0) < 1e-4, (m.triangles, m.bmin)
+    part = m.parts[0]
+    assert part.texture is not None and part.texture.width() == 32
+    assert part.uv is not None and part.uv.shape == (6, 2)
+    img = render_preview(m, 160, 90)
+    c = img.pixelColor(80, 45)
+    assert c.red() > c.blue() + 50, (c.red(), c.green(), c.blue())
+
+
+@check("3D: Meshopt + Quantization + KTX2 + PBR + Animasyon + USD/DAE")
+def _models_extended():
+    import json
+    import struct
+    from compression import zstd
+    import meshopt
+    from kamug.model_io import load_model, _load_ktx2
+
+    # 1. Meshopt + Quantization + Animasyon + PBR GLB
+    pts = np.array([[0, 0, 0], [1000, 0, 0], [0, 1000, 0]], dtype=np.int16)
+    pos_pad = np.pad(pts, ((0, 0), (0, 1)), constant_values=0)  # 8-byte stride (multiple of 4 for meshopt)
+    enc_v = bytes(meshopt.encode_gltf_buffer(pos_pad, "ATTRIBUTES"))
+    idx = np.array([[0, 1, 2]], dtype=np.uint32)
+    enc_i = bytes(meshopt.encode_gltf_buffer(idx.reshape(-1), "TRIANGLES"))
+    times = np.array([0.0, 1.0], dtype=np.float32).tobytes()
+    trans = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], dtype=np.float32).tobytes()
+
+    # Zstd-sıkıştırılmış 4x4 RGBA8 KTX2 dokusu
+    raw_px = np.tile(np.array([40, 200, 60, 255], dtype=np.uint8), (4, 4, 1)).tobytes()
+    z_px = zstd.compress(raw_px)
+    hdr = struct.pack("<12s9I4I2Q", b"\xabKTX 20\xbb\r\n\x1a\n",
+                      37, 1, 4, 4, 0, 0, 1, 1, 2,   # VK_FORMAT_R8G8B8A8_UNORM, Zstd
+                      0, 0, 0, 0, 0, 0)
+    lvl_off = len(hdr) + 24
+    ktx2 = hdr + struct.pack("<3Q", lvl_off, len(z_px), len(raw_px)) + z_px
+    qktx = _load_ktx2(ktx2)
+    assert qktx is not None and qktx.width() == 4 and qktx.pixelColor(1, 1).green() == 200
+
+    uv_raw = np.array([[0, 0], [1, 0], [0, 1]], dtype=np.float32).tobytes()
+    chunks = [enc_v, enc_i, times, trans, uv_raw, ktx2]
+    offs, binb = [], bytearray()
+    for ch in chunks:
+        pad = (-len(binb)) % 4
+        binb.extend(b"\x00" * pad)
+        offs.append((len(binb), len(ch)))
+        binb.extend(ch)
+    binb.extend(b"\x00" * ((-len(binb)) % 4))
+
+    js = {
+        "asset": {"version": "2.0"},
+        "extensionsUsed": ["EXT_meshopt_compression", "KHR_mesh_quantization", "KHR_texture_basisu"],
+        "extensionsRequired": ["EXT_meshopt_compression", "KHR_mesh_quantization"],
+        "buffers": [{"byteLength": len(binb)}],
+        "bufferViews": [
+            {"buffer": 0, "byteLength": 3 * 8, "byteStride": 8,
+             "extensions": {"EXT_meshopt_compression": {
+                 "buffer": 0, "byteOffset": offs[0][0], "byteLength": offs[0][1],
+                 "byteStride": 8, "count": 3, "mode": "ATTRIBUTES"}}},
+            {"buffer": 0, "byteLength": 3 * 4,
+             "extensions": {"EXT_meshopt_compression": {
+                 "buffer": 0, "byteOffset": offs[1][0], "byteLength": offs[1][1],
+                 "byteStride": 4, "count": 3, "mode": "TRIANGLES"}}},
+            {"buffer": 0, "byteOffset": offs[2][0], "byteLength": offs[2][1]},
+            {"buffer": 0, "byteOffset": offs[3][0], "byteLength": offs[3][1]},
+            {"buffer": 0, "byteOffset": offs[4][0], "byteLength": offs[4][1]},
+            {"buffer": 0, "byteOffset": offs[5][0], "byteLength": offs[5][1]},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5122, "count": 3, "type": "VEC3", "normalized": True},
+            {"bufferView": 1, "componentType": 5125, "count": 3, "type": "SCALAR"},
+            {"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR"},
+            {"bufferView": 3, "componentType": 5126, "count": 2, "type": "VEC3"},
+            {"bufferView": 4, "componentType": 5126, "count": 3, "type": "VEC2"},
+        ],
+        "images": [{"bufferView": 5, "mimeType": "image/ktx2"}],
+        "textures": [{"extensions": {"KHR_texture_basisu": {"source": 0}}}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}, "metallicFactor": 0.4, "roughnessFactor": 0.3},
+                       "normalTexture": {"index": 0}, "emissiveFactor": [0.1, 0.2, 0.3]}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0, "TEXCOORD_0": 4}, "indices": 1, "material": 0}]}],
+        "nodes": [{"mesh": 0}],
+        "scenes": [{"nodes": [0]}], "scene": 0,
+        "animations": [{"name": "Slide", "samplers": [{"input": 2, "output": 3, "interpolation": "LINEAR"}],
+                        "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}]}],
+    }
+    jb = json.dumps(js).encode()
+    jb += b" " * (-len(jb) % 4)
+    p = os.path.join(TMP, "meshopt_anim.glb")
+    with open(p, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(jb) + 8 + len(binb)))
+        f.write(struct.pack("<I4s", len(jb), b"JSON") + jb)
+        f.write(struct.pack("<I4s", len(binb), b"BIN\0") + bytes(binb))
+    m = load_model(p)
+    assert m.triangles == 1 and len(m.animations) == 1 and m.animations[0]["name"] == "Slide"
+    assert m.parts[0].texture is not None and m.parts[0].normal_tex is not None
+    assert abs(m.parts[0].metallic - 0.4) < 1e-4
+
+    # 2. USD / USDA
+    usda = os.path.join(TMP, "tri.usda")
+    with open(usda, "w", encoding="utf-8") as f:
+        f.write('#usda 1.0\n(\n    upAxis = "Y"\n)\ndef Mesh "Tri" {\n'
+                '    int[] faceVertexCounts = [3]\n'
+                '    int[] faceVertexIndices = [0, 1, 2]\n'
+                '    point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n}\n')
+    mu = load_model(usda)
+    assert mu.triangles == 1, mu.triangles
+
+    # 3. Collada (.dae via assimp-py, aynı motor FBX'i okur)
+    dae = os.path.join(TMP, "tri.dae")
+    with open(dae, "w", encoding="utf-8") as f:
+        f.write('<?xml version="1.0" encoding="utf-8"?>'
+                '<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">'
+                '<library_geometries><geometry id="g"><mesh>'
+                '<source id="p"><float_array id="pa" count="9">0 0 0 1 0 0 0 1 0</float_array>'
+                '<technique_common><accessor source="#pa" count="3" stride="3">'
+                '<param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>'
+                '</accessor></technique_common></source>'
+                '<vertices id="v"><input semantic="POSITION" source="#p"/></vertices>'
+                '<triangles count="1"><input semantic="VERTEX" source="#v" offset="0"/><p>0 1 2</p></triangles>'
+                '</mesh></geometry></library_geometries>'
+                '<library_visual_scenes><visual_scene id="s"><node id="n"><instance_geometry url="#g"/></node></visual_scene></library_visual_scenes>'
+                '<scene><instance_visual_scene url="#s"/></scene></COLLADA>')
+    md = load_model(dae)
+    assert md.triangles == 1, md.triangles
+
+
+@check("belge görüntüleyici: PDF, Excel/CSV, DOCX, Markdown + varsayılan gizlilik")
+def _doc_viewer():
+    import zipfile
+    from PIL import Image
+    import openpyxl
+    from kamug import layout_prefs as lp
+    from kamug.library import Library
+    from kamug.doc_viewer import DocViewer, render_pdf_thumb, read_sheet_data, read_docx_html
+
+    d = os.path.join(TMP, "docs_test")
+    os.makedirs(d, exist_ok=True)
+    # 1. PDF
+    pdf_p = os.path.join(d, "ornek.pdf")
+    Image.new("RGB", (200, 260), (240, 245, 255)).save(pdf_p, "PDF")
+    # 2. XLSX
+    xlsx_p = os.path.join(d, "tablo.xlsx")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Malzeme"
+    ws.append(["Parça", "Adet"])
+    ws.append(["Kanat", 2])
+    wb.create_sheet("Notlar").append(["Test"])
+    wb.save(xlsx_p)
+    # 3. CSV
+    csv_p = os.path.join(d, "liste.csv")
+    with open(csv_p, "w", encoding="utf-8") as f:
+        f.write("Ad;Deger\nA;10\nB;20\n")
+    # 4. DOCX
+    docx_p = os.path.join(d, "rapor.docx")
+    with zipfile.ZipFile(docx_p, "w") as z:
+        z.writestr("word/document.xml",
+                   '<?xml version="1.0" encoding="UTF-8"?>'
+                   '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                   '<w:body><w:p><w:r><w:t>Merhaba kamug</w:t></w:r></w:p></w:body></w:document>')
+    # 5. Markdown
+    md_p = os.path.join(d, "not.md")
+    with open(md_p, "w", encoding="utf-8") as f:
+        f.write("# Başlık\n\n- madde 1\n")
+
+    assert kind_of(pdf_p) == "doc" and kind_of(xlsx_p) == "doc" and kind_of(docx_p) == "doc"
+    # Varsayılanda klasör taraması belgeleri gizler, ama doğrudan açılan belge yine açılır
+    assert lp.get("show_docs") is False
+    lib = Library()
+    assert len(lib.scan_folder(d)) == 0
+    cur = lib.open_path(pdf_p)
+    assert cur is not None and cur.is_doc and cur.path == os.path.abspath(pdf_p)
+    lp.prefs.data["show_docs"] = True
+    try:
+        assert len(lib.scan_folder(d)) == 5
+    finally:
+        lp.prefs.data.pop("show_docs", None)
+
+    # Küçük resim ve okuyucular
+    th = render_pdf_thumb(pdf_p, 160, 90)
+    assert not th.isNull() and th.width() > 0
+    sheets = read_sheet_data(xlsx_p)
+    assert len(sheets) == 2 and sheets[0][0] == "Malzeme" and sheets[0][1][1] == ["Kanat", "2"]
+    csheets = read_sheet_data(csv_p)
+    assert csheets[0][1][1] == ["A", "10"]
+    assert "Merhaba kamug" in read_docx_html(docx_p)
+
+    # DocViewer bileşeni (ekran dışı)
+    dv = DocViewer()
+    for path in (pdf_p, xlsx_p, csv_p, docx_p, md_p):
+        dv.load(path)
+    dv.zoom_by(1.1)
+    dv.reset_view()
+    dv.clear()
+
+
+@check("belge görüntüleyici 2: PPTX, ODP, ODT, ODS, EPUB, CBZ, RTF, EML, ICS, TTF")
+def _doc_viewer_ext():
+    import io
+    import zipfile
+    from PIL import Image
+    from kamug.doc_viewer import (
+        DocViewer, render_doc_thumb, read_sheet_data, read_pptx_html, read_odp_html,
+        read_odt_html, read_epub_html, read_rtf_html, read_eml_html, read_ics_html,
+    )
+
+    d = os.path.join(TMP, "docs_ext_test")
+    os.makedirs(d, exist_ok=True)
+
+    # Küçük PNG baytları
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (80, 140, 220)).save(buf, "PNG")
+    png_bytes = buf.getvalue()
+
+    # 1. PPTX
+    pptx_p = os.path.join(d, "sunum.pptx")
+    with zipfile.ZipFile(pptx_p, "w") as z:
+        z.writestr("ppt/presentation.xml",
+                   '<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                   'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                   '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>')
+        z.writestr("ppt/_rels/presentation.xml.rels",
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>'
+                   '</Relationships>')
+        z.writestr("ppt/slides/slide1.xml",
+                   '<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                   'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                   '<p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>'
+                   '<p:txBody><a:p><a:r><a:t>KINESIS Sunum</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>')
+        z.writestr("ppt/slides/_rels/slide1.xml.rels",
+                   '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/notesSlide" Target="../notesSlides/notesSlide1.xml"/>'
+                   '</Relationships>')
+        z.writestr("ppt/notesSlides/notesSlide1.xml",
+                   '<p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                   'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+                   '<p:cSld><p:spTree><p:sp><p:nvSpPr><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>'
+                   '<p:txBody><a:p><a:r><a:t>Konusmaci notu</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>')
+
+    # 2. ODT
+    odt_p = os.path.join(d, "yazi.odt")
+    with zipfile.ZipFile(odt_p, "w") as z:
+        z.writestr("content.xml",
+                   '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+                   'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+                   '<office:body><office:text><text:h text:outline-level="1">Baslik</text:h>'
+                   '<text:p>ODT metni</text:p></office:text></office:body></office:document-content>')
+
+    # 3. ODS
+    ods_p = os.path.join(d, "hesap.ods")
+    with zipfile.ZipFile(ods_p, "w") as z:
+        z.writestr("content.xml",
+                   '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+                   'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" '
+                   'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+                   '<office:body><office:spreadsheet><table:table table:name="Veri">'
+                   '<table:table-row><table:table-cell><text:p>X</text:p></table:table-cell>'
+                   '<table:table-cell table:number-columns-repeated="2"><text:p>42</text:p></table:table-cell></table:table-row>'
+                   '</table:table></office:spreadsheet></office:body></office:document-content>')
+
+    # 4. ODP
+    odp_p = os.path.join(d, "slayt.odp")
+    with zipfile.ZipFile(odp_p, "w") as z:
+        z.writestr("content.xml",
+                   '<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
+                   'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" '
+                   'xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0" '
+                   'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
+                   '<office:body><office:presentation><draw:page>'
+                   '<draw:frame presentation:class="title"><draw:text-box><text:p>ODP Slayt</text:p></draw:text-box></draw:frame>'
+                   '</draw:page></office:presentation></office:body></office:document-content>')
+
+    # 5. EPUB
+    epub_p = os.path.join(d, "kitap.epub")
+    with zipfile.ZipFile(epub_p, "w") as z:
+        z.writestr("META-INF/container.xml",
+                   '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+                   '<rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>')
+        z.writestr("OEBPS/content.opf",
+                   '<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">'
+                   '<metadata><dc:title>Deneme Kitap</dc:title><dc:creator>Yazar</dc:creator></metadata>'
+                   '<manifest>'
+                   '<item id="cov" href="cover.png" media-type="image/png" properties="cover-image"/>'
+                   '<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>'
+                   '</manifest><spine><itemref idref="ch1"/></spine></package>')
+        z.writestr("OEBPS/cover.png", png_bytes)
+        z.writestr("OEBPS/ch1.xhtml", '<html><body><p>Bolum bir icerigi</p><img src="cover.png"/></body></html>')
+
+    # 6. CBZ
+    cbz_p = os.path.join(d, "cizgi.cbz")
+    with zipfile.ZipFile(cbz_p, "w") as z:
+        z.writestr("page_01.png", png_bytes)
+        z.writestr("page_02.png", png_bytes)
+
+    # 7. RTF (Türkçe cp1254 + Unicode)
+    rtf_p = os.path.join(d, "not.rtf")
+    with open(rtf_p, "wb") as f:
+        f.write(rb"{\rtf1\ansi\ansicpg1254 {\fonttbl{\f0 Arial;}} \b Merhaba \u287?\'fe\b0 \par Satir 2}")
+
+    # 8. EML
+    eml_p = os.path.join(d, "ileti.eml")
+    with open(eml_p, "w", encoding="utf-8") as f:
+        f.write("From: ali@example.com\nTo: veli@example.com\nSubject: Toplanti\n\nMerhaba dunya.\n")
+
+    # 9. ICS
+    ics_p = os.path.join(d, "takvim.ics")
+    with open(ics_p, "w", encoding="utf-8") as f:
+        f.write("BEGIN:VCALENDAR\nBEGIN:VEVENT\nSUMMARY:Tasarim Gozden Gecirme\n"
+                "DTSTART:20261226T140000Z\nDTEND:20261226T150000Z\nLOCATION:Ankara\nEND:VEVENT\nEND:VCALENDAR\n")
+
+    # Okuyucu doğrulamaları
+    pptx_h = read_pptx_html(pptx_p)
+    assert "KINESIS Sunum" in pptx_h and "Konusmaci notu" in pptx_h
+    assert "ODT metni" in read_odt_html(odt_p)
+    assert "ODP Slayt" in read_odp_html(odp_p)
+    ods_s = read_sheet_data(ods_p)
+    assert ods_s[0][0] == "Veri" and ods_s[0][1][0] == ["X", "42", "42"]
+    epub_h = read_epub_html(epub_p)
+    assert "Deneme Kitap" in epub_h and "Bolum bir icerigi" in epub_h and "data:image/png;base64," in epub_h
+    rtf_h = read_rtf_html(rtf_p)
+    assert "<b>Merhaba" in rtf_h and "Satir 2" in rtf_h
+    assert "Toplanti" in read_eml_html(eml_p) and "Merhaba dunya." in read_eml_html(eml_p)
+    assert "Tasarim Gozden Gecirme" in read_ics_html(ics_p) and "Ankara" in read_ics_html(ics_p)
+
+    # CBZ ve EPUB küçük resimleri
+    th_cbz = render_doc_thumb(cbz_p, 160, 90)
+    assert not th_cbz.isNull() and th_cbz.width() > 0
+    th_epub = render_doc_thumb(epub_p, 160, 90)
+    assert not th_epub.isNull() and th_epub.width() > 0
+
+    # DocViewer bileşeniyle hepsini yükle
+    dv = DocViewer()
+    all_paths = [pptx_p, odt_p, ods_p, odp_p, epub_p, cbz_p, rtf_p, eml_p, ics_p]
+    win_font = r"C:\Windows\Fonts\arial.ttf"
+    if os.path.isfile(win_font):
+        all_paths.append(win_font)
+    for p in all_paths:
+        assert kind_of(p) == "doc", p
+        dv.load(p)
+    dv.load(cbz_p)
+    dv.comic.goto_page(1)
+    assert dv.comic._idx == 1
+    dv.zoom_by(1.1)
+    dv.reset_view()
+    dv.clear()
+
+
+@check("arşiv (ZIP/TAR), 2B CAD (DXF) ve tek başına G-code")
+def _doc_archive_dxf_gcode():
+    import tarfile
+    import zipfile
+    import ezdxf
+    from kamug.model_io import load_model, render_preview
+    from kamug.doc_viewer import DocViewer, render_doc_thumb, read_archive_entries, read_dxf_geometry
+
+    d = os.path.join(TMP, "docs_ext3_test")
+    os.makedirs(d, exist_ok=True)
+
+    # 1. ZIP & TAR.GZ
+    zip_p = os.path.join(d, "paket.zip")
+    with zipfile.ZipFile(zip_p, "w") as z:
+        z.writestr("klasor/a.txt", "merhaba")
+        z.writestr("klasor/b.json", '{"x": 1}')
+    tar_p = os.path.join(d, "arsiv.tar.gz")
+    with tarfile.open(tar_p, "w:gz") as tf:
+        tf.add(zip_p, arcname="paket.zip")
+
+    z_ent, z_sz, _ = read_archive_entries(zip_p)
+    assert len(z_ent) == 2 and z_sz > 0
+    t_ent, t_sz, _ = read_archive_entries(tar_p)
+    assert len(t_ent) == 1 and t_ent[0][0] == "paket.zip"
+
+    # 2. DXF
+    dxf_p = os.path.join(d, "parca.dxf")
+    ddoc = ezdxf.new()
+    msp = ddoc.modelspace()
+    msp.add_line((0, 0), (100, 0), dxfattribs={"color": 1})
+    msp.add_line((100, 0), (100, 50))
+    msp.add_circle((50, 25), 15, dxfattribs={"color": 3})
+    msp.add_text("KINESIS", dxfattribs={"height": 5}).set_placement((10, 10))
+    ddoc.saveas(dxf_p)
+
+    geom = read_dxf_geometry(dxf_p)
+    assert geom["entities"] >= 4 and len(geom["polylines"]) >= 3 and len(geom["texts"]) == 1
+    th_dxf = render_doc_thumb(dxf_p, 160, 90)
+    assert not th_dxf.isNull() and th_dxf.width() == 160
+
+    dv = DocViewer()
+    for p in (zip_p, tar_p, dxf_p):
+        assert kind_of(p) == "doc", p
+        dv.load(p)
+    dv.load(zip_p)
+    dv.archive.edit_filter.setText("json")
+    assert dv.archive.model.rowCount() == 1
+    dv.load(dxf_p)
+    dv.zoom_by(1.2)
+    dv.reset_view()
+    dv.clear()
+
+    # 3. Tek başına G-code (3B model olarak)
+    gc_p = os.path.join(d, "baski.gcode")
+    with open(gc_p, "w", encoding="utf-8") as f:
+        f.write(
+            "; filament_colour = #4A90E2\n"
+            "G90\nM83\n"
+            "G1 Z0.2 F1200\n"
+            "G0 X0 Y0\n"
+            "G1 X20 Y0 E1.2 F1800\n"
+            "G1 X20 Y20 E1.2\n"
+            "G1 X0 Y20 E1.2\n"
+            "G1 X0 Y0 E1.2\n"
+            "G1 Z0.4\n"
+            "G1 X20 Y0 E1.2\n"
+        )
+    assert kind_of(gc_p) == "model"
+    m = load_model(gc_p)
+    assert m.triangles > 0 and m.fmt == "GCODE"
+    im = render_preview(m, 160, 120)
+    assert not im.isNull() and im.width() == 160
+
+
+@check("veritabanı (SQLite/NumPy), Jupyter (IPYNB), KML, JAR ve kod renklendirme")
+def _doc_db_code():
+    import json
+    import sqlite3
+    import zipfile
+    from kamug.doc_viewer import DocViewer, read_sheet_data, read_ipynb_html, read_kml_html
+
+    d = os.path.join(TMP, "docs_db_code_test")
+    os.makedirs(d, exist_ok=True)
+
+    # 1. SQLite (.sqlite)
+    db_p = os.path.join(d, "ornek.sqlite")
+    if os.path.exists(db_p):
+        os.remove(db_p)
+    con = sqlite3.connect(db_p)
+    con.execute("CREATE TABLE uyeler (id INTEGER, ad TEXT, veri BLOB)")
+    con.execute("INSERT INTO uyeler VALUES (1, 'Yigit', ?)", (b"\x01\x02\x03",))
+    con.execute("CREATE TABLE notlar (baslik TEXT)")
+    con.execute("INSERT INTO notlar VALUES ('Deneme')")
+    con.commit()
+    con.close()
+    sheets = read_sheet_data(db_p)
+    assert len(sheets) == 2 and {s[0] for s in sheets} == {"uyeler", "notlar"}
+    uyeler = dict(sheets)["uyeler"]
+    assert uyeler[0] == ["id", "ad", "veri"] and uyeler[1][1] == "Yigit" and "<BLOB 3 B>" in uyeler[1][2]
+
+    # 2. NumPy (.npy / .npz)
+    npy_p = os.path.join(d, "matris.npy")
+    np.save(npy_p, np.array([[1, 2], [3, 4]]))
+    npz_p = os.path.join(d, "paket.npz")
+    np.savez(npz_p, a=np.array([10, 20]), b=np.array([[5, 6]]))
+    assert read_sheet_data(npy_p)[0][1] == [["1", "2"], ["3", "4"]]
+    assert len(read_sheet_data(npz_p)) == 2
+
+    # 3. Jupyter Notebook (.ipynb)
+    nb_p = os.path.join(d, "analiz.ipynb")
+    with open(nb_p, "w", encoding="utf-8") as f:
+        json.dump({
+            "cells": [
+                {"cell_type": "markdown", "source": ["# Analiz\n"]},
+                {"cell_type": "code", "execution_count": 1, "source": ["print(42)"],
+                 "outputs": [{"output_type": "stream", "text": ["42\n"]}]},
+            ]
+        }, f)
+    nb_h = read_ipynb_html(nb_p)
+    assert "Analiz" in nb_h and "print(42)" in nb_h and "42" in nb_h
+
+    # 4. KML
+    kml_p = os.path.join(d, "rota.kml")
+    with open(kml_p, "w", encoding="utf-8") as f:
+        f.write('<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Ankara</name>'
+                '<Placemark><name>Gazi</name><Point><coordinates>32.82,39.94,0</coordinates></Point></Placemark>'
+                '</Document></kml>')
+    kml_h = read_kml_html(kml_p)
+    assert "Ankara" in kml_h and "Gazi" in kml_h and "32.82,39.94,0" in kml_h
+
+    # 5. JAR + kod dosyası (.py, .pem)
+    jar_p = os.path.join(d, "app.jar")
+    with zipfile.ZipFile(jar_p, "w") as z:
+        z.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+    py_p = os.path.join(d, "ornek.py")
+    with open(py_p, "w", encoding="utf-8") as f:
+        f.write("def merhaba(x=42):\n    # yorum\n    return 'selam'\n")
+    pem_p = os.path.join(d, "cert.pem")
+    with open(pem_p, "w", encoding="utf-8") as f:
+        f.write("-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n")
+
+    dv = DocViewer()
+    for p in (db_p, npy_p, npz_p, nb_p, kml_p, jar_p, py_p, pem_p):
+        assert kind_of(p) == "doc", p
+        dv.load(p)
+    dv.load(py_p)
+    assert dv.text.plain.gutter_width() > 20 and dv.text.plain.highlighter._lang == "py"
+    dv.load(db_p)
+    assert dv.sheet.tabs.count() == 2
+    dv.clear()
+
+
+@check("arşiv (7z şifreli + ZIP klasör gezinti + çıkarma) ve AI/GeoJSON/GPX/VCF/FB2")
+def _doc_archive_pro():
+    import json
+    import zipfile
+    import py7zr
+    from PIL import Image
+    from kamug.doc_readers import ArchiveReader, ArchivePasswordError
+    from kamug.doc_viewer import (
+        DocViewer, read_geojson_html, read_gpx_html, read_vcf_html, read_fb2_html,
+    )
+
+    d = os.path.join(TMP, "docs_arc_pro_test")
+    os.makedirs(d, exist_ok=True)
+
+    # 1. Normal + Şifreli 7z (py7zr)
+    src_txt = os.path.join(d, "gizli.txt")
+    with open(src_txt, "w", encoding="utf-8") as f:
+        f.write("gizli kamug icerigi")
+    sz_p = os.path.join(d, "sifreli.7z")
+    with py7zr.SevenZipFile(sz_p, "w", password="parola123") as z:
+        z.set_encrypted_header(True)
+        z.write(src_txt, arcname="ic/gizli.txt")
+
+    # Yanlış/boş parola ArchivePasswordError vermeli
+    try:
+        ArchiveReader(sz_p, password="")
+        raise AssertionError("boş parolayla açılmamalıydı")
+    except ArchivePasswordError:
+        pass
+
+    ar7 = ArchiveReader(sz_p, password="parola123")
+    assert ar7.kind == "7z" and ar7.has_encrypted and len(ar7.entries) >= 1
+    out_dir = os.path.join(d, "out_7z")
+    ext_p = ar7.extract_member("ic/gizli.txt", out_dir, password="parola123")
+    with open(ext_p, "r", encoding="utf-8") as f:
+        assert f.read() == "gizli kamug icerigi"
+
+    # 2. Klasörlü ZIP gezintisi + çift tıkla aç sinyali
+    zip_p = os.path.join(d, "proje.zip")
+    with zipfile.ZipFile(zip_p, "w") as z:
+        z.writestr("docs/readme.txt", "selam")
+        z.writestr("src/main.py", "print(1)")
+        z.writestr("kok.txt", "kok")
+
+    dv = DocViewer()
+    opened = []
+    dv.open_file_requested.connect(opened.append)
+    dv.load(zip_p)
+    # Kök görünümde 2 klasör (docs/, src/) + 1 dosya (kok.txt) = 3 satır
+    assert dv.archive.model.rowCount() == 3
+    # docs/ klasörüne gir (sıra 0)
+    dv.archive._on_double_click(dv.archive.model.index(0, 0))
+    assert dv.archive.model._cwd == "docs/" and dv.archive.model.rowCount() == 1
+    # docs/readme.txt çift tık → çıkarıp sinyal yaymalı
+    dv.archive._on_double_click(dv.archive.model.index(0, 0))
+    assert len(opened) == 1 and opened[0].endswith("readme.txt") and os.path.isfile(opened[0])
+    dv.archive.go_up()
+    assert dv.archive.model._cwd == ""
+
+    # 2b. İç içe ZIP (ZIP içinde ZIP açılmalı ve geri dönüş sinyali çalışmalı)
+    inner_z = os.path.join(d, "ic.zip")
+    with zipfile.ZipFile(inner_z, "w") as z:
+        z.writestr("derin.txt", "merhaba derin")
+    outer_z = os.path.join(d, "dis.zip")
+    with zipfile.ZipFile(outer_z, "w") as z:
+        z.write(inner_z, arcname="alt/ic.zip")
+
+    nested_opened = []
+    back_hits = []
+    dv.open_file_requested.disconnect()
+    dv.open_file_requested.connect(nested_opened.append)
+    dv.back_to_parent_requested.connect(lambda: back_hits.append(1))
+    dv.load(outer_z)
+    dv.archive._on_double_click(dv.archive.model.index(0, 0))  # alt/
+    dv.archive._on_double_click(dv.archive.model.index(0, 0))  # ic.zip
+    assert len(nested_opened) == 1 and os.path.isfile(nested_opened[0])
+    # Aynı DocViewer'da iç ZIP'i aç (eskiden clear() geçici dosyayı siliyordu!)
+    dv.archive.set_has_parent(True)
+    dv.load(nested_opened[0])
+    assert dv.archive.model.rowCount() == 1 and dv.archive.btn_up.isEnabled()
+    dv.archive.go_up()
+    assert len(back_hits) == 1
+    dv.archive.set_has_parent(False)
+
+    # 3. AI (PDF uyumlu), GeoJSON, GPX, VCF, FB2
+    ai_p = os.path.join(d, "logo.ai")
+    Image.new("RGB", (120, 120), (200, 220, 240)).save(ai_p, "PDF")
+
+    geo_p = os.path.join(d, "alan.geojson")
+    with open(geo_p, "w", encoding="utf-8") as f:
+        json.dump({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"name": "Ankara"}, "geometry": {"type": "Point", "coordinates": [32.85, 39.92]}}
+        ]}, f)
+
+    gpx_p = os.path.join(d, "yuruyus.gpx")
+    with open(gpx_p, "w", encoding="utf-8") as f:
+        f.write('<gpx version="1.1"><trk><name>Kizilay</name><trkseg>'
+                '<trkpt lat="39.92" lon="32.85"/><trkpt lat="39.93" lon="32.86"/>'
+                '</trkseg></trk></gpx>')
+
+    vcf_p = os.path.join(d, "kisi.vcf")
+    with open(vcf_p, "w", encoding="utf-8") as f:
+        f.write("BEGIN:VCARD\nFN:Yigit Ozsoy\nORG:KINESIS\nTEL:+905550000000\nEND:VCARD\n")
+
+    fb2_p = os.path.join(d, "roman.fb2")
+    with open(fb2_p, "w", encoding="utf-8") as f:
+        f.write('<FictionBook><description><title-info><book-title>Uzay</book-title></title-info></description>'
+                '<body><section><p>Birinci paragraf.</p></section></body></FictionBook>')
+
+    assert "Ankara" in read_geojson_html(geo_p)
+    assert "Kizilay" in read_gpx_html(gpx_p)
+    assert "Yigit Ozsoy" in read_vcf_html(vcf_p) and "KINESIS" in read_vcf_html(vcf_p)
+    assert "Uzay" in read_fb2_html(fb2_p) and "Birinci paragraf." in read_fb2_html(fb2_p)
+
+    for p in (ai_p, geo_p, gpx_p, vcf_p, fb2_p):
+        assert kind_of(p) == "doc", p
+        dv.load(p)
+    dv.archive.load(sz_p, password="parola123")
+    assert "🔒" in dv.archive.lbl_info.text()
+    dv.clear()
+
+
 @check("3D dönüştürme (stl/obj/3mf/glb/ply) ve ölçüler")
 def _model_export():
     from kamug.model_io import load_model, export_model, dims_text, dims_values, EXPORT_FORMATS
@@ -1232,6 +1909,47 @@ def gui_tests(done):
         w.toggle_cull()
         assert not w.cull_badge.isVisible()
 
+    @step(10, "görselle ara: bölüm, üst bilgisiz JPEG, sayfa, onay ve menü")
+    def _():
+        import base64
+        from PyQt6.QtGui import QImage
+        from PyQt6.QtWidgets import QMenu, QMessageBox
+        from kamug import viewer_tools, visual_search as vs
+        from kamug.config import prefs
+        big = QImage(3000, 1500, QImage.Format.Format_ARGB32)
+        big.fill(0)
+        big.setText("GPS", "gizli-konum")
+        assert (vs.crop(big, (0.5, 0.5, 0.5, 0.5)).width(), vs.crop(big, None).width()) == (1500, 3000)
+        data = vs.jpeg(big)
+        out = QImage.fromData(data)
+        assert (out.width(), out.height()) == (1000, 500) and b"gizli-konum" not in data
+        assert out.pixelColor(5, 5).lightness() > 250               # saydam yer beyaz
+        for name, (_n, url, field, _k) in vs.ENGINES.items():
+            html = vs.page(name, data)
+            assert url.split("?")[0] in html and field in html and base64.b64encode(data).decode() in html
+        opened, asked = [], []
+        real_open, real_q = vs.open_page, viewer_tools.QMessageBox.question
+        vs.open_page = lambda p: opened.append(p) or True            # testte tarayıcı açılmaz, ağa çıkılmaz
+        answer = [QMessageBox.StandardButton.No]
+        viewer_tools.QMessageBox.question = lambda *a, **k: asked.append(1) or answer[0]
+        try:
+            w.visual_search()
+            assert not opened and asked == [1]                       # hayır: hiçbir şey gönderilmez
+            answer[0] = QMessageBox.StandardButton.Yes
+            w.visual_search()
+            w.visual_search()
+            assert len(opened) == 2 and asked == [1, 1], (opened, asked)     # onay yalnızca bir kez
+        finally:
+            vs.open_page, viewer_tools.QMessageBox.question = real_open, real_q
+            prefs.set("vs_ok", False)
+        assert all(os.path.isfile(p) for p in opened)
+        vs.cleanup(0)
+        assert not any(os.path.exists(p) for p in opened)
+        m = QMenu()
+        w._add_lens_menu(m)
+        assert "Google" in m.actions()[0].text() and len(m.actions()) == 2
+        assert not w.info.buttons["lens"].isVisible()                # düğme varsayılanda gizli
+
     @step(10, "düzenleyici: kırpma açıkken üzerine kaydet")
     def _():
         from kamug import image_editor
@@ -2173,6 +2891,44 @@ def gui_tests(done):
             prefs.data["background_ready"] = False
             w.tray.update()
         assert w.tray.icon is None
+
+    @step(10, "yazdırma penceresi: görsel, PDF, DOCX önizleme ve PDF'e aktarım")
+    def _():
+        import zipfile
+        import pypdfium2 as pdfium
+        from kamug.print_dialog import PrintDialog, can_print, parse_page_range, PDF_VIRTUAL_ID
+        assert parse_page_range("1-3, 5", 6) == [0, 1, 2, 4]
+        assert parse_page_range("0-2", 5) is None
+        assert can_print(M("image.png")) and not can_print(M("video.mp4"))
+        # Görsel yazdırma -> PDF
+        d1 = PrintDialog(M("image.png"), w)
+        assert d1.seg_orient.value() == "landscape"
+        out_img = M("print_img.pdf")
+        d1.export_to_printer(PDF_VIRTUAL_ID, out_img)
+        d1.close()
+        assert os.path.getsize(out_img) > 500
+        # PDF yazdırma (önceki çıktıyı girdi olarak kullan)
+        d2 = PrintDialog(out_img, w)
+        assert d2._source.page_count() == 1
+        d2.seg_color.set_value("gray", emit=True)
+        out_pdf = M("print_pdf.pdf")
+        d2.export_to_printer(PDF_VIRTUAL_ID, out_pdf)
+        d2.close()
+        with pdfium.PdfDocument(out_pdf) as pd:
+            assert len(pd) == 1
+        # DOCX yazdırma
+        docx_p = M("print_sample.docx")
+        with zipfile.ZipFile(docx_p, "w") as zf:
+            zf.writestr("word/document.xml",
+                        '<?xml version="1.0" encoding="UTF-8"?>'
+                        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                        '<w:body><w:p><w:r><w:t>Merhaba kamug yazdırma testi</w:t></w:r></w:p></w:body></w:document>')
+        d3 = PrintDialog(docx_p, w)
+        out_doc = M("print_doc.pdf")
+        d3.export_to_printer(PDF_VIRTUAL_ID, out_doc)
+        d3.close()
+        with pdfium.PdfDocument(out_doc) as pd:
+            assert len(pd) >= 1
 
     GL_STEPS ={"3D model çiziliyor (OpenGL)", "3D: ölçü kutusu ve saydam PNG", "3D: 1-9 kısayolları ve kesit"}
 

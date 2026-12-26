@@ -372,6 +372,11 @@ Bunlar zor bulunmuş şeyler. Değiştirmeden önce nedenini anla.
   (bilgi çubuğunda `location`, yalnızca GPS varsa), masaüstü arka planı (`SystemParametersInfoW`; testte çağırma).
   Bilgi çubuğu `ocr` varsayılan gizli. RAW (`photo_tools.RAW_EXT`, rawpy; küçük resim gömülü önizlemeden).
   rawpy ve zxingcpp `kamug.spec`'te `collect_all`. Gerçek RAW dosyasıyla ve DirectML ile henüz denenmedi.
+- **Görselle ara (visual_search.py; Ctrl+L tamamı, Ctrl+Shift+L bir bölümü):** görsel ya da videodaki kare küçültülür (≤1000 px, üst
+  bilgisiz JPEG), kendini gönderen tek seferlik yerel HTML'e gömülür (`%LOCALAPPDATA%\kamug\visual_search`, 60 sn sonra silinir),
+  https'i açan tarayıcıda açılır. `vs_engine` google (Lens) | bing, ilk kullanımda bir kez onay (`vs_ok`). Bilgi çubuğunda `lens`
+  varsayılan gizli. Adresler belgesiz: bozulursa `ENGINES`. Yandex görseli almadı, TinEye engelledi. Görünmez tarayıcıyla art arda
+  deneyince siteler robot denetimi çıkarıyor; testte `open_page` değiştirilir, ağa çıkılmaz.
 - **Kenar okları (‹ ›):** videoda/seste overlay kendisi çizer (`paint_arrow`, tıklama `_arrow_at`); görselde
   `ImageViewer`'ın alt widget'ları (`EdgeArrow`), saydamlık `overlay.controls_opacity` sinyalini izler. 3D'de yok
   (GL penceresi üstünde Qt widget'ı görünmez). Tercih `edge_arrows` (varsayılan açık). İleri/geri artık türe

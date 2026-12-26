@@ -6,13 +6,13 @@ from datetime import datetime
 from PyQt6.QtCore import Qt, QTimer, QSize
 from PyQt6.QtWidgets import (QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QComboBox, QSpinBox, QScrollArea, QLineEdit,
                              QWidget, QFileDialog, QPlainTextEdit, QGridLayout, QMessageBox, QApplication,
-                             QListWidget, QListWidgetItem, QStackedWidget)
+                             QListWidget, QListWidgetItem, QStackedWidget, QFrame)
 
 from . import __version__
 from .config import prefs, CACHE_DIR, THUMB_DIR
 from .i18n import t
 from .library import human_size, fmt_time
-from .theme import theme
+from .theme import theme, color
 from .widgets import ThemedDialog, ToggleSwitch
 from . import thumbs
 
@@ -94,7 +94,7 @@ LAYOUT_LABELS = {
     "infobar": {
         "series": ("Dizi / film (yalnızca algılanınca)", "Series / movie (only when detected)"),
         "transcript": ("Transkript (Tercihler › Transkript açıksa)", "Transcript (when enabled in Preferences)"),
-        "edit": ("Kes / Düzenle", "Cut / Edit"), "snapshot": ("Ekran görüntüsü", "Snapshot"),
+        "edit": ("Kes / Düzenle", "Cut / Edit"), "print": ("Yazdır", "Print"), "snapshot": ("Ekran görüntüsü", "Snapshot"),
         "subtitle": ("Altyazı ekle", "Add subtitle"),
         "download": ("İndir (yalnızca linkten izlerken)", "Download (only while watching a link)"),
         "reveal": ("Klasörde göster", "Show in folder"),
@@ -530,6 +530,9 @@ class PreferencesDialog(ThemedDialog):
         lay.addWidget(_row(t("show_search"), self._toggle("show_search", lambda v: self.win.titlebar.set_search_visible(v)),
                            t("show_search_desc")))
         lay.addWidget(_row(t("p_show_recent"), self._toggle("show_recent", lambda v: pc())))
+        lay.addWidget(_row(t("p_show_docs"),
+                           self._toggle("show_docs", lambda _v: (self.win.lib.refresh(), self.win._refresh_sidebar())),
+                           t("p_show_docs_desc")))
 
         lay.addWidget(_subsection(t("lay_player_behavior"), ""))
         lay.addWidget(_row(t("p_autohide"), self._combo("autohide_ms", [("1,5 sn", 1500), ("2,5 sn", 2600), ("4 sn", 4000),
@@ -620,6 +623,9 @@ class PreferencesDialog(ThemedDialog):
                            t("p_cull_trash_desc")))
         lay.addWidget(_row(t("p_loupe_zoom"), self._combo("loupe_zoom", [("2x", 2), ("3x", 3), ("4x", 4), ("6x", 6)]),
                            t("p_loupe_zoom_desc")))
+        from .visual_search import ENGINES
+        lay.addWidget(_row(t("p_vs_engine"), self._combo("vs_engine", [(v[0], k) for k, v in ENGINES.items()]),
+                           t("p_vs_engine_desc")))
 
     def _hist(self, v):
         w = self.win
@@ -1062,17 +1068,38 @@ class PreferencesDialog(ThemedDialog):
 class MediaInfoDialog(ThemedDialog):
     def __init__(self, item, parent=None):
         super().__init__(parent, t("act_info"))
-        self.resize(720, 560)
+        self.setMinimumWidth(440)
+        self.setMaximumWidth(540)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(22, 18, 22, 16)
+        lay.setContentsMargins(18, 14, 18, 14)
         lay.setSpacing(10)
+
+        # Başlık satırı: dosya adı + biçim rozeti
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
         title = QLabel(item.name)
         title.setObjectName("VideoTitle")
         title.setWordWrap(True)
-        lay.addWidget(title)
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(16)
-        grid.setVerticalSpacing(4)
+        hdr.addWidget(title, 1)
+        ext_txt = item.ext.strip(".").upper()
+        if ext_txt:
+            badge = QLabel(ext_txt)
+            badge.setStyleSheet(
+                f"background: {color('surface_hover')}; color: {color('text')}; "
+                "border-radius: 5px; padding: 2px 8px; font-size: 11px; font-weight: 600;"
+            )
+            hdr.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(hdr)
+
+        # Temel bilgiler kartı
+        card = QFrame()
+        card.setStyleSheet(
+            f"QFrame {{ background: {color('surface')}; border: 1px solid {color('border')}; border-radius: 8px; }}"
+        )
+        grid = QGridLayout(card)
+        grid.setContentsMargins(14, 10, 14, 10)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(6)
         try:
             st = os.stat(item.path)
             created = datetime.fromtimestamp(st.st_ctime).strftime("%d.%m.%Y %H:%M")
@@ -1080,30 +1107,41 @@ class MediaInfoDialog(ThemedDialog):
             size = f"{human_size(st.st_size)} ({st.st_size:,} B)".replace(",", ".")
         except OSError:
             created = modified = size = "-"
-        rows = [(t("path"), item.path), (t("type"), f"{t(item.kind)} • {item.ext.strip('.').upper()}"),
+        rows = [(t("path"), item.path), (t("type"), f"{t(item.kind)} · {ext_txt}" if ext_txt else t(item.kind)),
                 (t("size"), size), (t("created"), created), (t("modified"), modified)]
         if item.width:
             rows.append((t("resolution"), f"{item.width} × {item.height}"))
         if item.duration and item.duration > 0 and not item.is_image:
             rows.append((t("duration"), fmt_time(item.duration)))
+        self._summary_lines = [f"{k}: {v}" for k, v in rows]
         for r, (k, v) in enumerate(rows):
             a = QLabel(k)
             a.setObjectName("Secondary")
+            a.setStyleSheet("border: none; background: transparent;")
             b = QLabel(v)
+            b.setStyleSheet("border: none; background: transparent;")
             b.setWordWrap(True)
             b.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
             grid.addWidget(a, r, 0, Qt.AlignmentFlag.AlignTop)
             grid.addWidget(b, r, 1)
         grid.setColumnStretch(1, 1)
-        lay.addLayout(grid)
+        lay.addWidget(card)
+
         self.text = QPlainTextEdit()
         self.text.setReadOnly(True)
         self.text.setPlainText(t("loading"))
-        lay.addWidget(self.text, 1)
+        self.text.setFixedHeight(76)
+        self.text.setStyleSheet(
+            f"QPlainTextEdit {{ background: {color('surface')}; color: {color('text')}; "
+            f"border: 1px solid {color('border')}; border-radius: 8px; padding: 8px 10px; "
+            "font-family: Consolas, monospace; font-size: 12px; }}"
+        )
+        lay.addWidget(self.text)
+
         btns = QHBoxLayout()
         cp = QPushButton(t("copy"))
         cp.setObjectName("Pill")
-        cp.clicked.connect(lambda: QApplication.clipboard().setText(self.text.toPlainText()))
+        cp.clicked.connect(self._copy_all)
         btns.addWidget(cp)
         btns.addStretch(1)
         ok = QPushButton(t("close"))
@@ -1111,13 +1149,35 @@ class MediaInfoDialog(ThemedDialog):
         ok.clicked.connect(self.accept)
         btns.addWidget(ok)
         lay.addLayout(btns)
+        self.resize(470, self.sizeHint().height())
+
         if item.is_image:
             thumbs.run_async(self._image_info, item.path, on_done=self._set)
         elif item.is_model:
             cached = getattr(parent, "_model_cache", {}).get(item.path)
             thumbs.run_async(self._model_info, item.path, cached, on_done=self._set, on_fail=self._set)
+        elif item.is_doc:
+            self.text.hide()
+            self.adjustSize()
         else:
             thumbs.run_async(thumbs.probe, item.path, on_done=self._set_probe)
+
+    def _copy_all(self):
+        extra = self.text.toPlainText().strip() if self.text.isVisible() else ""
+        full = "\n".join(self._summary_lines) + (f"\n\n{extra}" if extra else "")
+        QApplication.clipboard().setText(full)
+
+    def _fit_text(self, content: str):
+        content = (content or "").strip()
+        if not content:
+            self.text.hide()
+            self.adjustSize()
+            return
+        self.text.setPlainText(content)
+        self.text.show()
+        lines = max(2, content.count("\n") + 1)
+        self.text.setFixedHeight(max(64, min(200, lines * 19 + 22)))
+        self.adjustSize()
 
     @staticmethod
     def _model_info(path, model=None):
@@ -1155,7 +1215,7 @@ class MediaInfoDialog(ThemedDialog):
         return "\n".join(lines)
 
     def _set(self, text):
-        self.text.setPlainText(text)
+        self._fit_text(text)
 
     def _set_probe(self, text):
         out = []
@@ -1163,7 +1223,7 @@ class MediaInfoDialog(ThemedDialog):
             if ln.startswith("At least one output") or ln.startswith("Input #0"):
                 continue
             out.append(ln)
-        self.text.setPlainText("\n".join(out).strip())
+        self._fit_text("\n".join(out).strip())
 
 
 class ShortcutsDialog(ThemedDialog):

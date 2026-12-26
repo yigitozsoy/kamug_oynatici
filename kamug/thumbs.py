@@ -15,7 +15,7 @@ from PyQt6.QtCore import QCoreApplication, QObject, QRunnable, QThreadPool, pyqt
 from PyQt6.QtGui import QImage
 
 from .config import THUMB_DIR
-from .formats import KIND_AUDIO, KIND_IMAGE, KIND_MODEL, KIND_VIDEO
+from .formats import COMIC_EXT, DXF_EXT, KIND_AUDIO, KIND_DOC, KIND_IMAGE, KIND_MODEL, KIND_VIDEO, PDF_EXT, ext_of
 from . import image_io
 
 def _find_ffmpeg():
@@ -274,6 +274,11 @@ class _ThumbJob(QRunnable):
                         img = render_preview(m, 320, 180)
                         meta["tris"] = m.triangles
                         del m
+            elif self.kind == KIND_DOC:
+                de = ext_of(self.path)
+                if (de in PDF_EXT or de in COMIC_EXT or de in DXF_EXT or de == ".epub") and self.size < 100 * 1024 * 1024:
+                    from .doc_viewer import render_doc_thumb
+                    img = render_doc_thumb(self.path, 320, 180)
             elif self.kind == KIND_AUDIO:
                 rc, out, err = run_ffmpeg(["-i", self.path, "-an", "-frames:v", "1", "-vf",
                                            "scale=320:-2", "-f", "image2pipe", "-vcodec", "mjpeg", "-q:v", "3", "-"],

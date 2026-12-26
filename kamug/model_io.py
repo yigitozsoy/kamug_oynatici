@@ -14,9 +14,11 @@ import xml.etree.ElementTree as ET
 
 import numpy as np
 
-MODEL_EXT = {".stl", ".obj", ".ply", ".off", ".glb", ".gltf", ".3mf", ".step", ".stp", ".iges", ".igs"}
+MODEL_EXT = {".stl", ".obj", ".ply", ".off", ".glb", ".gltf", ".3mf",
+             ".fbx", ".dae", ".usdz", ".usd", ".usda", ".usdc",
+             ".step", ".stp", ".iges", ".igs"}
 # Bu biçimlerde yukarı ekseni genelde Z'dir (CAD / 3B yazıcı)
-Z_UP_EXT = {".stl", ".ply", ".off", ".3mf", ".step", ".stp", ".iges", ".igs"}
+Z_UP_EXT = {".stl", ".ply", ".off", ".3mf", ".step", ".stp", ".iges", ".igs", ".gcode", ".gco", ".gc"}
 DEFAULT_COLOR = (0.78, 0.78, 0.80, 1.0)
 
 
@@ -26,15 +28,28 @@ class ModelError(Exception):
 
 class Part:
     """Tek malzemeli üçgen grubu."""
-    __slots__ = ("pos", "nrm", "col", "uv", "texture", "color")
+    __slots__ = ("pos", "nrm", "col", "uv", "texture", "color",
+                 "normal_tex", "mr_tex", "emissive_tex", "ao_tex",
+                 "metallic", "roughness", "emissive", "normal_scale", "node_id")
 
-    def __init__(self, pos, nrm=None, col=None, uv=None, texture=None, color=None):
+    def __init__(self, pos, nrm=None, col=None, uv=None, texture=None, color=None,
+                 normal_tex=None, mr_tex=None, emissive_tex=None, ao_tex=None,
+                 metallic=0.0, roughness=0.55, emissive=(0.0, 0.0, 0.0), normal_scale=1.0, node_id=None):
         self.pos = np.ascontiguousarray(pos, dtype=np.float32).reshape(-1, 3)
         self.nrm = None if nrm is None else np.ascontiguousarray(nrm, dtype=np.float32).reshape(-1, 3)
         self.col = None if col is None else np.ascontiguousarray(col, dtype=np.float32).reshape(-1, 3)
         self.uv = None if uv is None else np.ascontiguousarray(uv, dtype=np.float32).reshape(-1, 2)
         self.texture = texture          # QImage veya None
         self.color = tuple(color) if color is not None else DEFAULT_COLOR
+        self.normal_tex = normal_tex
+        self.mr_tex = mr_tex
+        self.emissive_tex = emissive_tex
+        self.ao_tex = ao_tex
+        self.metallic = float(metallic)
+        self.roughness = float(roughness)
+        self.emissive = tuple(float(x) for x in emissive[:3])
+        self.normal_scale = float(normal_scale)
+        self.node_id = node_id
 
 
 class Model:
@@ -58,6 +73,9 @@ class Model:
         self.triangles = sum(len(p.pos) // 3 for p in self.parts)
         self.vertices = vertices or len(allp)
         self.fmt = fmt
+        self.animations = []
+        self._anim_nodes = None
+        self._anim_rest_inv = None
 
     @property
     def center(self):
@@ -112,14 +130,99 @@ def _fan(poly):
     return [(poly[0], poly[i], poly[i + 1]) for i in range(1, len(poly) - 1)]
 
 
+def _load_ktx2(data):
+    """KTX2 dokusunu (Zstd/zlib + ham RGBA/RGB + BC1/3/4/5/7, ETC2, ASTC) QImage'e çevirir."""
+    if len(data) < 104 or data[:12] != b"\xabKTX 20\xbb\r\n\x1a\n":
+        return None
+    from PyQt6.QtGui import QImage
+    vk_fmt, _, w, h, _, _, _, _, supercomp = struct.unpack_from("<9I", data, 12)
+    if w <= 0 or h <= 0 or w > 16384 or h > 16384:
+        return None
+    if vk_fmt == 0:
+        # Basis Universal (ETC1S / UASTC): isteğe bağlı pyktx kuruluysa transcode et
+        try:
+            import pyktx
+            t = pyktx.KtxTexture2.create_from_memory(data)
+            if t.needs_transcoding:
+                t.transcode_basis(pyktx.TranscodeFmt.RGBA32)
+            raw = bytes(t.data())[: w * h * 4]
+            return QImage(raw, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+        except Exception:
+            return None
+    off, blen, _ = struct.unpack_from("<3Q", data, 80)
+    raw = data[off: off + blen]
+    if supercomp == 2:
+        try:
+            from compression import zstd
+            raw = zstd.decompress(raw)
+        except Exception:
+            return None
+    elif supercomp == 3:
+        import zlib
+        raw = zlib.decompress(raw)
+    elif supercomp != 0:
+        return None
+    if vk_fmt in (37, 43):          # R8G8B8A8_UNORM / SRGB
+        return QImage(raw[: w * h * 4], w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+    if vk_fmt in (44, 50):          # B8G8R8A8_UNORM / SRGB
+        arr = np.frombuffer(raw[: w * h * 4], dtype=np.uint8).reshape(h, w, 4)[:, :, [2, 1, 0, 3]]
+        buf = np.ascontiguousarray(arr)
+        return QImage(buf.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+    if vk_fmt in (23, 29):          # R8G8B8_UNORM / SRGB
+        return QImage(raw[: w * h * 3], w, h, w * 3, QImage.Format.Format_RGB888).convertToFormat(
+            QImage.Format.Format_RGBA8888)
+    if vk_fmt in (9, 15):           # R8_UNORM / SRGB
+        arr = np.frombuffer(raw[: w * h], dtype=np.uint8).reshape(h, w)
+        rgba = np.stack([arr, arr, arr, np.full_like(arr, 255)], axis=2)
+        buf = np.ascontiguousarray(rgba)
+        return QImage(buf.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+    try:
+        import texture2ddecoder as t2d
+    except ImportError:
+        return None
+    bgra = None
+    if vk_fmt in (131, 132, 133, 134):
+        bgra = t2d.decode_bc1(raw, w, h)
+    elif vk_fmt in (137, 138):
+        bgra = t2d.decode_bc3(raw, w, h)
+    elif vk_fmt in (139, 140):
+        bgra = t2d.decode_bc4(raw, w, h)
+    elif vk_fmt in (141, 142):
+        bgra = t2d.decode_bc5(raw, w, h)
+    elif vk_fmt in (145, 146):
+        bgra = t2d.decode_bc7(raw, w, h)
+    elif vk_fmt in (147, 148):
+        bgra = t2d.decode_etc2(raw, w, h)
+    elif vk_fmt in (151, 152):
+        bgra = t2d.decode_etc2a8(raw, w, h)
+    elif vk_fmt in (157, 158):
+        bgra = t2d.decode_astc(raw, w, h, 4, 4)
+    elif vk_fmt in (165, 166):
+        bgra = t2d.decode_astc(raw, w, h, 6, 6)
+    elif vk_fmt in (171, 172):
+        bgra = t2d.decode_astc(raw, w, h, 8, 8)
+    if bgra is None:
+        return None
+    arr = np.frombuffer(bgra, dtype=np.uint8).reshape(h, w, 4)[:, :, [2, 1, 0, 3]]
+    buf = np.ascontiguousarray(arr)
+    return QImage(buf.data, w, h, w * 4, QImage.Format.Format_RGBA8888).copy()
+
+
 def _load_qimage(data=None, path=None):
     try:
         from PyQt6.QtGui import QImage
         img = QImage()
         if data is not None:
-            img.loadFromData(data)
+            if len(data) >= 12 and data[:12] == b"\xabKTX 20\xbb\r\n\x1a\n":
+                img = _load_ktx2(data) or QImage()
+            else:
+                img.loadFromData(data)
         elif path and os.path.exists(path):
-            img.load(path)
+            if path.lower().endswith(".ktx2"):
+                with open(path, "rb") as f:
+                    img = _load_ktx2(f.read()) or QImage()
+            else:
+                img.load(path)
         if img.isNull():
             return None
         if max(img.width(), img.height()) > 4096:
@@ -471,6 +574,61 @@ def _quat_mat(q):
         [0, 0, 0, 1]], dtype=np.float64)
 
 
+def _decode_draco(raw):
+    """KHR_draco_mesh_compression tamponunu DracoPy ile çözer."""
+    try:
+        import DracoPy
+    except ImportError:
+        raise ModelError("compressed")
+    return DracoPy.decode(bytes(raw))
+
+
+def _draco_attr(dec, uid, acc=None, fallback=None, is_color=False):
+    """Draco ağından unique_id ile öznitelik dizisi alır ve gerekirse normalize eder."""
+    arr = None
+    if uid is not None:
+        try:
+            a = dec.get_attribute_by_unique_id(int(uid))
+            if isinstance(a, dict) and a.get("data") is not None:
+                arr = np.asarray(a["data"])
+        except Exception:
+            arr = None
+    if arr is None and fallback is not None:
+        arr = np.asarray(fallback)
+    if arr is None or len(arr) == 0:
+        return None
+    dt = arr.dtype
+    out = arr.astype(np.float64)
+    if np.issubdtype(dt, np.integer):
+        norm = (bool(acc.get("normalized")) if acc else False) or is_color
+        if norm:
+            if dt == np.uint8:
+                out = out / 255.0
+            elif dt == np.uint16:
+                out = out / 65535.0
+            elif dt == np.int8:
+                out = np.maximum(out / 127.0, -1.0)
+            elif dt == np.int16:
+                out = np.maximum(out / 32767.0, -1.0)
+    return out
+
+
+def _decode_meshopt(raw, mext):
+    """EXT_meshopt_compression tamponunu meshopt paketiyle çözer."""
+    try:
+        import meshopt
+    except ImportError:
+        raise ModelError("compressed")
+    arr = meshopt.decode_gltf_buffer(
+        bytes(raw),
+        int(mext["count"]),
+        int(mext["byteStride"]),
+        mext["mode"],
+        mext.get("filter") or "NONE",
+    )
+    return arr.tobytes()
+
+
 def load_gltf(path):
     with open(path, "rb") as f:
         data = f.read()
@@ -491,10 +649,6 @@ def load_gltf(path):
     else:
         js = json.loads(data.decode("utf-8"))
     base = os.path.dirname(path)
-    ext_req = set(js.get("extensionsRequired", []))
-    if ext_req & {"KHR_draco_mesh_compression", "EXT_meshopt_compression", "KHR_mesh_quantization"}:
-        raise ModelError("compressed")
-
     buffers = []
     for b in js.get("buffers", []):
         uri = b.get("uri")
@@ -512,12 +666,24 @@ def load_gltf(path):
 
     views = js.get("bufferViews", [])
     accs = js.get("accessors", [])
+    bv_cache = {}
 
     def view_bytes(vi):
+        if vi in bv_cache:
+            return bv_cache[vi]
         bv = views[vi]
-        buf = buffers[bv.get("buffer", 0)]
-        o = bv.get("byteOffset", 0)
-        return buf[o: o + bv["byteLength"]], bv.get("byteStride")
+        mext = (bv.get("extensions") or {}).get("EXT_meshopt_compression")
+        if mext is not None:
+            buf = buffers[mext.get("buffer", 0)]
+            o = mext.get("byteOffset", 0)
+            raw = _decode_meshopt(buf[o: o + mext["byteLength"]], mext)
+            res = (raw, bv.get("byteStride") or mext.get("byteStride"))
+        else:
+            buf = buffers[bv.get("buffer", 0)]
+            o = bv.get("byteOffset", 0)
+            res = (buf[o: o + bv["byteLength"]], bv.get("byteStride"))
+        bv_cache[vi] = res
+        return res
 
     acc_cache = {}
 
@@ -587,10 +753,18 @@ def load_gltf(path):
         return img
 
     mats = js.get("materials", [])
+    draco_cache = {}
+
+    def draco_mesh(vi):
+        if vi not in draco_cache:
+            raw, _ = view_bytes(vi)
+            draco_cache[vi] = _decode_draco(raw)
+        return draco_cache[vi]
+
     parts = []
     nverts = [0]
 
-    def add_mesh(mi, M):
+    def add_mesh(mi, M, node_id=None):
         mesh = js["meshes"][mi]
         R = M[:3, :3]
         try:
@@ -601,60 +775,142 @@ def load_gltf(path):
         for prim in mesh.get("primitives", []):
             mode = prim.get("mode", 4)
             at = prim.get("attributes", {})
-            if "POSITION" not in at or mode not in (4, 5, 6):
+            draco = (prim.get("extensions") or {}).get("KHR_draco_mesh_compression")
+            if mode not in (4, 5, 6):
                 continue
-            P = accessor(at["POSITION"])[:, :3]
-            nverts[0] += len(P)
-            if "indices" in prim:
-                idx = accessor(prim["indices"]).reshape(-1).astype(np.int64)
+            dec = None
+            d_at = {}
+            if draco is not None:
+                dec = draco_mesh(draco["bufferView"])
+                d_at = draco.get("attributes", {})
+                P = _draco_attr(dec, d_at.get("POSITION"),
+                                accs[at["POSITION"]] if "POSITION" in at else None,
+                                dec.points)
+                if P is None or len(P) == 0:
+                    continue
+                P = P[:, :3]
+                nverts[0] += len(P)
+                faces = dec.faces
+                if faces is not None and len(faces):
+                    idx = np.asarray(faces, dtype=np.int64).reshape(-1)
+                else:
+                    idx = np.arange(len(P), dtype=np.int64)
             else:
-                idx = np.arange(len(P), dtype=np.int64)
-            if mode == 5:   # şerit
-                k = np.arange(len(idx) - 2)
-                tri = np.stack([idx[k], idx[k + 1], idx[k + 2]], axis=1)
-                odd = (k % 2) == 1
-                tri[odd] = tri[odd][:, [1, 0, 2]]
-                idx = tri.reshape(-1)
-            elif mode == 6:   # yelpaze
-                k = np.arange(1, len(idx) - 1)
-                idx = np.stack([np.full_like(k, idx[0]), idx[k], idx[k + 1]], axis=1).reshape(-1)
+                if "POSITION" not in at:
+                    continue
+                P = accessor(at["POSITION"])[:, :3]
+                nverts[0] += len(P)
+                if "indices" in prim:
+                    idx = accessor(prim["indices"]).reshape(-1).astype(np.int64)
+                else:
+                    idx = np.arange(len(P), dtype=np.int64)
+                if mode == 5:   # şerit
+                    k = np.arange(len(idx) - 2)
+                    tri = np.stack([idx[k], idx[k + 1], idx[k + 2]], axis=1)
+                    odd = (k % 2) == 1
+                    tri[odd] = tri[odd][:, [1, 0, 2]]
+                    idx = tri.reshape(-1)
+                elif mode == 6:   # yelpaze
+                    k = np.arange(1, len(idx) - 1)
+                    idx = np.stack([np.full_like(k, idx[0]), idx[k], idx[k + 1]], axis=1).reshape(-1)
             idx = idx[: len(idx) // 3 * 3]
             idx = np.clip(idx, 0, len(P) - 1)
             if flip:
                 idx = idx.reshape(-1, 3)[:, [0, 2, 1]].reshape(-1)
             Pw = P @ R.T + M[:3, 3]
             pos = Pw[idx]
+
+            def prim_attr(name, cols, fallback=None, is_color=False):
+                arr = None
+                if draco is not None:
+                    if name in d_at:
+                        arr = _draco_attr(dec, d_at[name],
+                                          accs[at[name]] if name in at else None,
+                                          fallback, is_color=is_color)
+                    elif fallback is not None and name in at:
+                        arr = _draco_attr(dec, None, accs[at[name]], fallback, is_color=is_color)
+                    elif name in at and "bufferView" in accs[at[name]]:
+                        arr = accessor(at[name])
+                elif name in at:
+                    arr = accessor(at[name])
+                if arr is None or len(arr) != len(P) or arr.ndim < 2 or arr.shape[1] < cols:
+                    return None
+                return arr[:, :cols]
+
             nrm = None
-            if "NORMAL" in at:
-                N = accessor(at["NORMAL"])[:, :3] @ NR.T
-                nrm = N[idx]
-            uv = None
-            if "TEXCOORD_0" in at:
-                uv = accessor(at["TEXCOORD_0"])[:, :2][idx]
+            nrm_arr = prim_attr("NORMAL", 3, dec.normals if dec is not None else None)
+            if nrm_arr is not None:
+                nrm = (nrm_arr @ NR.T)[idx]
             col = None
-            if "COLOR_0" in at:
-                col = accessor(at["COLOR_0"])[:, :3][idx]
-            color, tex = (1.0, 1.0, 1.0, 1.0), None
+            col_arr = prim_attr("COLOR_0", 3, dec.colors if dec is not None else None, is_color=True)
+            if col_arr is not None:
+                col = col_arr[idx]
+            color, tex, bct = (1.0, 1.0, 1.0, 1.0), None, None
+            normal_tex, mr_tex, emissive_tex, ao_tex = None, None, None, None
+            metallic, roughness, emissive, normal_scale = 0.0, 0.55, (0.0, 0.0, 0.0), 1.0
             mat = mats[prim["material"]] if "material" in prim and prim["material"] < len(mats) else None
             if mat is not None:
                 pbr = mat.get("pbrMetallicRoughness", {})
                 color = tuple(pbr.get("baseColorFactor", [1, 1, 1, 1]))
+                has_mr = "metallicRoughnessTexture" in pbr
+                metallic = float(pbr.get("metallicFactor", 1.0 if has_mr else 0.0))
+                roughness = float(pbr.get("roughnessFactor", 1.0 if has_mr else 0.55))
+                emissive = tuple(float(x) for x in mat.get("emissiveFactor", [0.0, 0.0, 0.0])[:3])
                 bct = pbr.get("baseColorTexture")
                 if bct is None:
                     sg = mat.get("extensions", {}).get("KHR_materials_pbrSpecularGlossiness")
                     if sg:
                         color = tuple(sg.get("diffuseFactor", [1, 1, 1, 1]))
                         bct = sg.get("diffuseTexture")
-                if bct is not None and uv is not None:
-                    tex = texture(bct.get("index", 0))
             elif col is None:
                 color = DEFAULT_COLOR
-            if tex is not None:
-                uv = uv.copy()
+            has_any_tex = bct is not None or (mat is not None and any(
+                k in mat for k in ("normalTexture", "emissiveTexture", "occlusionTexture")
+            ) or (mat is not None and "metallicRoughnessTexture" in mat.get("pbrMetallicRoughness", {})))
+            uv = None
+            if has_any_tex:
+                tt = (bct.get("extensions") or {}).get("KHR_texture_transform") if bct else None
+                tc = tt.get("texCoord", bct.get("texCoord", 0)) if tt else (bct.get("texCoord", 0) if bct else 0)
+                uv_arr = prim_attr(f"TEXCOORD_{tc}", 2, dec.tex_coord if (dec is not None and tc == 0) else None)
+                if uv_arr is not None:
+                    uv = uv_arr[idx].copy()
+                    if tt:
+                        sc = tt.get("scale", [1.0, 1.0])
+                        rot = float(tt.get("rotation", 0.0))
+                        off = tt.get("offset", [0.0, 0.0])
+                        u0, v0 = uv[:, 0] * sc[0], uv[:, 1] * sc[1]
+                        if rot:
+                            c, s = np.cos(rot), np.sin(rot)
+                            u0, v0 = c * u0 + s * v0, -s * u0 + c * v0
+                        uv[:, 0] = u0 + off[0]
+                        uv[:, 1] = v0 + off[1]
+                    if bct is not None:
+                        tex = texture(bct.get("index", 0))
+                    if mat is not None:
+                        nt = mat.get("normalTexture")
+                        if nt is not None:
+                            normal_tex = texture(nt.get("index", 0))
+                            normal_scale = float(nt.get("scale", 1.0))
+                        mrt = mat.get("pbrMetallicRoughness", {}).get("metallicRoughnessTexture")
+                        if mrt is not None:
+                            mr_tex = texture(mrt.get("index", 0))
+                        emt = mat.get("emissiveTexture")
+                        if emt is not None:
+                            emissive_tex = texture(emt.get("index", 0))
+                        aot = mat.get("occlusionTexture")
+                        if aot is not None:
+                            ao_tex = texture(aot.get("index", 0))
+            any_loaded = any(x is not None for x in (tex, normal_tex, mr_tex, emissive_tex, ao_tex))
+            if any_loaded and uv is not None:
                 uv[:, 1] = 1.0 - uv[:, 1]   # glTF: üst sol köşe orijin
-            parts.append(Part(pos, nrm, col, uv if tex is not None else None, tex, color))
+            parts.append(Part(pos, nrm, col, uv if any_loaded else None, tex, color,
+                              normal_tex=normal_tex, mr_tex=mr_tex, emissive_tex=emissive_tex, ao_tex=ao_tex,
+                              metallic=metallic, roughness=roughness, emissive=emissive, normal_scale=normal_scale,
+                              node_id=node_id))
 
     nodes = js.get("nodes", [])
+    rest_world = {}
+    node_parents = {}
 
     def node_matrix(nd):
         if "matrix" in nd:
@@ -666,15 +922,17 @@ def load_gltf(path):
         S = np.diag(list(nd.get("scale", [1, 1, 1])) + [1])
         return T @ Rm @ S
 
-    def walk(ni, parent, depth=0):
+    def walk(ni, parent, parent_idx=-1, depth=0):
         if depth > 64 or ni >= len(nodes):
             return
         nd = nodes[ni]
+        node_parents[ni] = parent_idx
         M = parent @ node_matrix(nd)
+        rest_world[ni] = M
         if "mesh" in nd:
-            add_mesh(nd["mesh"], M)
+            add_mesh(nd["mesh"], M, node_id=ni)
         for c in nd.get("children", []):
-            walk(c, M, depth + 1)
+            walk(c, M, ni, depth + 1)
 
     scenes = js.get("scenes", [])
     if scenes:
@@ -686,6 +944,53 @@ def load_gltf(path):
             add_mesh(mi, np.eye(4))
     if not parts:
         raise ModelError("gltf")
+
+    anims = []
+    for ai, an in enumerate(js.get("animations", [])):
+        samplers = an.get("samplers", [])
+        chans = []
+        dur = 0.0
+        for ch in an.get("channels", []):
+            tgt = ch.get("target", {})
+            path_k = tgt.get("path")
+            ni = tgt.get("node")
+            if ni is None or path_k not in ("translation", "rotation", "scale"):
+                continue
+            si = ch.get("sampler")
+            if si is None or si >= len(samplers):
+                continue
+            smp = samplers[si]
+            try:
+                times = accessor(smp["input"]).reshape(-1).astype(np.float64)
+                vals = accessor(smp["output"]).astype(np.float64)
+            except Exception:
+                continue
+            if not len(times) or not len(vals):
+                continue
+            dur = max(dur, float(times[-1]))
+            chans.append({
+                "node": int(ni), "path": path_k, "times": times, "values": vals,
+                "interp": smp.get("interpolation", "LINEAR"),
+            })
+        if chans and dur > 0:
+            anims.append({"name": an.get("name") or f"Anim {ai + 1}", "duration": dur, "channels": chans})
+    if anims:
+        anim_nodes = []
+        for ni, nd in enumerate(nodes):
+            anim_nodes.append({
+                "parent": node_parents.get(ni, -1),
+                "t": np.array(nd.get("translation", [0, 0, 0]), dtype=np.float64),
+                "r": np.array(nd.get("rotation", [0, 0, 0, 1]), dtype=np.float64),
+                "s": np.array(nd.get("scale", [1, 1, 1]), dtype=np.float64),
+                "m": np.array(nd["matrix"], dtype=np.float64).reshape(4, 4).T if "matrix" in nd else None,
+            })
+        rest_inv = {}
+        for ni, M in rest_world.items():
+            try:
+                rest_inv[ni] = np.linalg.inv(M)
+            except np.linalg.LinAlgError:
+                rest_inv[ni] = np.eye(4)
+        return parts, nverts[0], {"animations": anims, "nodes": anim_nodes, "rest_inv": rest_inv}
     return parts, nverts[0]
 
 
@@ -1159,6 +1464,29 @@ def _toolpath_parts(p0, p1, z, w, h, tl, colors, offset=(0.0, 0.0)):
     return parts, sum(len(p.pos) for p in parts)
 
 
+def load_gcode(path):
+    """Tek başına G-code (.gcode/.gco/.gc) dosyasını 3B takım yolu olarak yükler."""
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    # Dilimleyici başlığında filament rengi varsa oku (Bambu / Orca / PrusaSlicer)
+    colors = []
+    m = re.search(r";\s*filament_colour\s*=\s*([^\r\n]+)", text[:65536])
+    if m:
+        for hx in re.findall(r"#([0-9a-fA-F]{6})", m.group(1)):
+            c = np.array([int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)], dtype=np.float32) / 255.0
+            if float(c.max()) < 0.22:
+                c = np.clip(c + 0.25, 0.0, 1.0)
+            colors.append(tuple(c.tolist()) + (1.0,))
+    res = parse_gcode(text, 0)
+    if res is None:
+        raise ModelError("empty")
+    p0, p1, zz, w, h, tl = res
+    parts, nv = _toolpath_parts(p0, p1, zz, w, h, tl, colors, (0.0, 0.0))
+    if not parts:
+        raise ModelError("empty")
+    return parts, nv
+
+
 def _load_sliced_3mf(z, gcodes):
     colors, first = _sliced_colors(z)
     parts, nv, x_off = [], 0, 0.0
@@ -1345,10 +1673,299 @@ def _load_cad_locked(path):
                 pass
 
 
+# ------------------------------------------------------------------ FBX / DAE (assimp-py)
+def load_assimp(path):
+    try:
+        import assimp_py
+    except ImportError:
+        raise ModelError("format")
+    flags = (assimp_py.Process_Triangulate | assimp_py.Process_PreTransformVertices
+             | assimp_py.Process_GenSmoothNormals)
+    tmp = None
+    try:
+        try:
+            scene = assimp_py.import_file(path, flags)
+        except Exception:
+            import tempfile, shutil
+            ext = os.path.splitext(path)[1]
+            fd, tmp = tempfile.mkstemp(prefix="kamug_a_", suffix=ext)
+            os.close(fd)
+            shutil.copy2(path, tmp)
+            scene = assimp_py.import_file(tmp, flags)
+    finally:
+        if tmp:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+    base = os.path.dirname(path)
+    tex_cache = {}
+
+    def find_tex(tpath):
+        if not tpath:
+            return None
+        if tpath in tex_cache:
+            return tex_cache[tpath]
+        img = None
+        for cand in (tpath, os.path.join(base, tpath), os.path.join(base, os.path.basename(tpath))):
+            if cand and os.path.isfile(cand):
+                img = _load_qimage(path=cand)
+                if img is not None:
+                    break
+        tex_cache[tpath] = img
+        return img
+
+    mats = getattr(scene, "materials", []) or []
+    parts = []
+    nverts = 0
+    for mesh in getattr(scene, "meshes", []) or []:
+        verts = getattr(mesh, "vertices", None)
+        indices = getattr(mesh, "indices", None)
+        if not verts or not indices:
+            continue
+        V = np.asarray(verts, dtype=np.float32).reshape(-1, 3)
+        idx = np.asarray(indices, dtype=np.int64).reshape(-1)
+        idx = idx[: len(idx) // 3 * 3]
+        if not len(idx):
+            continue
+        idx = np.clip(idx, 0, len(V) - 1)
+        nverts += len(V)
+        pos = V[idx]
+        nrm = None
+        if getattr(mesh, "normals", None):
+            N = np.asarray(mesh.normals, dtype=np.float32).reshape(-1, 3)
+            if len(N) == len(V):
+                nrm = N[idx]
+        uv = None
+        tcs = getattr(mesh, "texcoords", None)
+        if tcs and len(tcs) > 0 and tcs[0]:
+            U = np.asarray(tcs[0], dtype=np.float32).reshape(-1, 2)
+            if len(U) == len(V):
+                uv = U[idx]
+        col = None
+        cols = getattr(mesh, "colors", None)
+        if cols and len(cols) > 0 and cols[0]:
+            C = np.asarray(cols[0], dtype=np.float32).reshape(-1, 4)[:, :3]
+            if len(C) == len(V):
+                col = C[idx]
+        color = DEFAULT_COLOR if col is None else (1.0, 1.0, 1.0, 1.0)
+        tex = normal_tex = emissive_tex = None
+        mi = getattr(mesh, "material_index", -1)
+        if 0 <= mi < len(mats):
+            mat = mats[mi]
+            if isinstance(mat, dict):
+                dc = mat.get("COLOR_DIFFUSE")
+                op = float(mat.get("OPACITY", 1.0) or 1.0)
+                if dc is not None and len(dc) >= 3:
+                    color = (float(dc[0]), float(dc[1]), float(dc[2]), op)
+                txs = mat.get("TEXTURES") or {}
+                if uv is not None and isinstance(txs, dict):
+                    for k, target in ((assimp_py.TextureType_DIFFUSE, "diff"),
+                                      (assimp_py.TextureType_NORMALS, "nrm"),
+                                      (assimp_py.TextureType_EMISSIVE, "em")):
+                        lst = txs.get(k)
+                        if lst:
+                            tp = lst[0] if isinstance(lst, (list, tuple)) else lst
+                            im = find_tex(tp)
+                            if target == "diff" and im is not None:
+                                tex = im
+                                color = (1.0, 1.0, 1.0, color[3])
+                            elif target == "nrm":
+                                normal_tex = im
+                            elif target == "em":
+                                emissive_tex = im
+        any_tex = any(x is not None for x in (tex, normal_tex, emissive_tex))
+        parts.append(Part(pos, nrm, col, uv if any_tex else None, tex, color,
+                          normal_tex=normal_tex, emissive_tex=emissive_tex))
+    if not parts:
+        raise ModelError("empty")
+    return parts, nverts
+
+
+# ------------------------------------------------------------------ USD / USDZ (usd-core)
+def load_usd(path):
+    try:
+        from pxr import Usd, UsdGeom, UsdShade
+    except ImportError:
+        raise ModelError("format")
+    stage = Usd.Stage.Open(path)
+    if stage is None:
+        raise ModelError("empty")
+    is_zup = UsdGeom.GetStageUpAxis(stage) == UsdGeom.Tokens.z
+    zf = zipfile.ZipFile(path, "r") if path.lower().endswith(".usdz") else None
+    zf_names = {n.replace("\\", "/").lstrip("./"): n for n in zf.namelist()} if zf else {}
+    base = os.path.dirname(path)
+    tex_cache = {}
+
+    def load_asset_tex(asset_path):
+        if not asset_path:
+            return None
+        key = str(asset_path)
+        if key in tex_cache:
+            return tex_cache[key]
+        img = None
+        if zf is not None:
+            norm = key.replace("\\", "/").lstrip("./")
+            if "[" in norm and "]" in norm:
+                norm = norm.split("[", 1)[1].split("]", 1)[0].replace("\\", "/").lstrip("./")
+            member = zf_names.get(norm)
+            if member is None:
+                bn = os.path.basename(norm)
+                member = next((v for k, v in zf_names.items() if os.path.basename(k) == bn), None)
+            if member is not None:
+                try:
+                    img = _load_qimage(data=zf.read(member))
+                except Exception:
+                    img = None
+        else:
+            for cand in (key, os.path.join(base, key), os.path.join(base, os.path.basename(key))):
+                if cand and os.path.isfile(cand):
+                    img = _load_qimage(path=cand)
+                    if img is not None:
+                        break
+        tex_cache[key] = img
+        return img
+
+    def read_surface(prim):
+        color = DEFAULT_COLOR
+        metallic, roughness, emissive = 0.0, 0.55, (0.0, 0.0, 0.0)
+        tex = normal_tex = emissive_tex = ao_tex = None
+        try:
+            mat, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
+            if not mat:
+                return color, metallic, roughness, emissive, tex, normal_tex, emissive_tex, ao_tex
+            surf = mat.ComputeSurfaceSource()[0]
+            if not surf:
+                return color, metallic, roughness, emissive, tex, normal_tex, emissive_tex, ao_tex
+
+            def inp_tex(name):
+                inp = surf.GetInput(name)
+                if not inp or not inp.HasConnectedSource():
+                    return None
+                src = inp.GetConnectedSource()[0]
+                if not src:
+                    return None
+                finp = UsdShade.Shader(src.GetPrim()).GetInput("file")
+                if not finp:
+                    return None
+                val = finp.Get()
+                return load_asset_tex(getattr(val, "resolvedPath", None) or getattr(val, "path", None) or str(val))
+
+            op_inp = surf.GetInput("opacity")
+            alpha = float(op_inp.Get()) if (op_inp and op_inp.Get() is not None) else 1.0
+            dc_inp = surf.GetInput("diffuseColor")
+            tex = inp_tex("diffuseColor")
+            if tex is not None:
+                color = (1.0, 1.0, 1.0, alpha)
+            elif dc_inp and dc_inp.Get() is not None:
+                c = dc_inp.Get()
+                color = (float(c[0]), float(c[1]), float(c[2]), alpha)
+            m_inp = surf.GetInput("metallic")
+            if m_inp and m_inp.Get() is not None:
+                metallic = float(m_inp.Get())
+            r_inp = surf.GetInput("roughness")
+            if r_inp and r_inp.Get() is not None:
+                roughness = float(r_inp.Get())
+            em_inp = surf.GetInput("emissiveColor")
+            if em_inp and em_inp.Get() is not None:
+                ec = em_inp.Get()
+                emissive = (float(ec[0]), float(ec[1]), float(ec[2]))
+            normal_tex = inp_tex("normal")
+            emissive_tex = inp_tex("emissiveColor")
+            ao_tex = inp_tex("occlusion")
+        except Exception:
+            pass
+        return color, metallic, roughness, emissive, tex, normal_tex, emissive_tex, ao_tex
+
+    xf_cache = UsdGeom.XformCache()
+    parts = []
+    nverts = 0
+    try:
+        for prim in stage.Traverse():
+            if not prim.IsA(UsdGeom.Mesh):
+                continue
+            gm = UsdGeom.Mesh(prim)
+            pts = gm.GetPointsAttr().Get()
+            counts = gm.GetFaceVertexCountsAttr().Get()
+            fvi = gm.GetFaceVertexIndicesAttr().Get()
+            if not pts or not counts or not fvi:
+                continue
+            P = np.asarray(pts, dtype=np.float64).reshape(-1, 3)
+            nverts += len(P)
+            M = np.array(xf_cache.GetLocalToWorldTransform(prim), dtype=np.float64)
+            Pw = (P @ M[:3, :3] + M[3, :3]).astype(np.float32)
+            cnt_arr = np.asarray(counts, dtype=np.int64)
+            fvi_arr = np.asarray(fvi, dtype=np.int64)
+            if (cnt_arr == 3).all():
+                fv_idx = np.arange(len(fvi_arr), dtype=np.int64)
+                tri_v = fvi_arr
+            else:
+                tris_v, tris_fv = [], []
+                off = 0
+                for c in cnt_arr:
+                    c = int(c)
+                    if c >= 3:
+                        for k in range(1, c - 1):
+                            tris_v.extend((fvi_arr[off], fvi_arr[off + k], fvi_arr[off + k + 1]))
+                            tris_fv.extend((off, off + k, off + k + 1))
+                    off += c
+                if not tris_v:
+                    continue
+                tri_v = np.asarray(tris_v, dtype=np.int64)
+                fv_idx = np.asarray(tris_fv, dtype=np.int64)
+            tri_v = np.clip(tri_v, 0, len(Pw) - 1)
+            pos = Pw[tri_v]
+            if is_zup:
+                pos = _zup_to_yup(pos)
+            nrm = None
+            n_raw = gm.GetNormalsAttr().Get()
+            if n_raw:
+                N = np.asarray(n_raw, dtype=np.float64).reshape(-1, 3)
+                try:
+                    NR = np.linalg.inv(M[:3, :3]).T
+                except np.linalg.LinAlgError:
+                    NR = M[:3, :3]
+                Nw = (N @ NR).astype(np.float32)
+                if len(Nw) == len(fvi_arr):
+                    nrm = Nw[fv_idx]
+                elif len(Nw) == len(Pw):
+                    nrm = Nw[tri_v]
+                if nrm is not None and is_zup:
+                    nrm = _zup_to_yup(nrm)
+            uv = None
+            pv_api = UsdGeom.PrimvarsAPI(prim)
+            for uv_name in ("st", "UVMap", "uv", "st0"):
+                pv = pv_api.GetPrimvar(uv_name)
+                if pv and pv.HasValue():
+                    uv_raw = pv.ComputeFlattened()
+                    if uv_raw:
+                        U = np.asarray(uv_raw, dtype=np.float32).reshape(-1, 2)
+                        if len(U) == len(fvi_arr):
+                            uv = U[fv_idx]
+                        elif len(U) == len(Pw):
+                            uv = U[tri_v]
+                        if uv is not None:
+                            break
+            color, metallic, roughness, emissive, tex, normal_tex, emissive_tex, ao_tex = read_surface(prim)
+            any_tex = any(x is not None for x in (tex, normal_tex, emissive_tex, ao_tex))
+            parts.append(Part(pos, nrm, None, uv if any_tex else None, tex, color,
+                              normal_tex=normal_tex, emissive_tex=emissive_tex, ao_tex=ao_tex,
+                              metallic=metallic, roughness=roughness, emissive=emissive))
+    finally:
+        if zf is not None:
+            zf.close()
+    if not parts:
+        raise ModelError("empty")
+    return parts, nverts
+
+
 # ------------------------------------------------------------------ giriş noktası
 _LOADERS = {".stl": load_stl, ".obj": load_obj, ".ply": load_ply, ".off": load_off,
             ".glb": load_gltf, ".gltf": load_gltf, ".3mf": load_3mf,
-            ".step": load_cad, ".stp": load_cad, ".iges": load_cad, ".igs": load_cad}
+            ".fbx": load_assimp, ".dae": load_assimp,
+            ".usdz": load_usd, ".usd": load_usd, ".usda": load_usd, ".usdc": load_usd,
+            ".step": load_cad, ".stp": load_cad, ".iges": load_cad, ".igs": load_cad,
+            ".gcode": load_gcode, ".gco": load_gcode, ".gc": load_gcode}
 
 
 def load_model(path):
@@ -1358,11 +1975,16 @@ def load_model(path):
     if fn is None:
         raise ModelError("format")
     stats = None
+    anim_data = None
     try:
         res = fn(path)
         parts, nverts = res[0], res[1]
-        if len(res) > 2:   # CAD: tam hacim / alan
-            stats = res[2]
+        if len(res) > 2:
+            extra = res[2]
+            if isinstance(extra, dict) and "animations" in extra:
+                anim_data = extra
+            else:   # CAD: tam hacim / alan
+                stats = extra
     except ModelError:
         raise
     except Exception as e:  # bozuk dosya
@@ -1376,6 +1998,10 @@ def load_model(path):
     model = Model(parts, fmt, nverts)
     if stats:
         model._stats = stats
+    if anim_data:
+        model.animations = anim_data["animations"]
+        model._anim_nodes = anim_data["nodes"]
+        model._anim_rest_inv = anim_data["rest_inv"]
     return model
 
 

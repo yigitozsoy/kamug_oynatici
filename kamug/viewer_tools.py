@@ -4,11 +4,12 @@
   tıklayınca içeriği kopyalanır ya da bağlantı açılır.
 - Büyüteç (Z basılı tutunca), histogram + imlecin altındaki renk (H).
 - Ayıklama modu (C): P tut, X reddet (çöpe), U işareti kaldır, 1-5 yıldız, 0 yıldızı sil; işaretleyince sonrakine geçer.
+- Görselle ara (Ctrl+L, visual_search.py): görselin ya da videodaki karenin tamamı / bir bölümü tarayıcıda aranır.
 - Benzer fotoğrafları bul, konumu haritada aç, masaüstü arka planı yap.
 """
 import os
 
-from PyQt6.QtCore import Qt, QRectF, QPointF, QUrl
+from PyQt6.QtCore import Qt, QRectF, QPointF, QTimer, QUrl
 from PyQt6.QtGui import QColor, QPainter, QPen, QDesktopServices, QImage
 from PyQt6.QtWidgets import QApplication, QWidget, QMenu, QMessageBox
 
@@ -162,6 +163,8 @@ class ViewerToolsMixin:
         self.viewer.text_box_clicked.connect(self._code_clicked)
         self.viewer.pixel_hover.connect(self.hist_hud.set_color)
         self.viewer.installEventFilter(self)
+        from . import visual_search
+        QTimer.singleShot(8000, visual_search.cleanup)      # önceki oturumdan kalan arama sayfaları
 
     def _vt_place(self):
         v = self.viewer
@@ -327,6 +330,69 @@ class ViewerToolsMixin:
         self.osd(t("cull_rejected"))
 
     # ---------------------------------------------------------------- benzer, konum, arka plan
+    # ---------------------------------------------------------------- görselle ara
+    def _add_lens_menu(self, m):
+        from .visual_search import engine_name
+        m.addAction(t("vs_whole", site=engine_name()) + "\tCtrl+L", self.visual_search)
+        m.addAction(t("vs_part") + "\tCtrl+Shift+L", lambda: self.visual_search(region=True))
+
+    def visual_search(self, region=False):
+        """Gösterilen görseli ya da videonun o anki karesini arar; region: önce bir bölüm seçtirir."""
+        it = self.current
+        if it is None:
+            return
+        if it.is_image:
+            if self.viewer.has_image():
+                self._vs_go(self.viewer.image(), region)
+        elif it.is_video and self.engine is not None:
+            if self.engine.is_playing():
+                self.toggle_play()
+            import tempfile
+            import uuid
+            path = os.path.join(tempfile.gettempdir(), f"kamug_{uuid.uuid4().hex}.png")
+            if self.engine.snapshot(path):
+                QTimer.singleShot(150, lambda: self._vs_frame(path, region, it))
+            else:
+                self.osd(t("vs_failed"))
+
+    def _vs_frame(self, path, region, item, tries=0):
+        """VLC kareyi arka planda yazar: tam okunana kadar bekle, sonra geçici dosyayı sil."""
+        img = QImage(path)
+        if img.isNull() and tries < 15:
+            QTimer.singleShot(150, lambda: self._vs_frame(path, region, item, tries + 1))
+            return
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        if self.current is not item:
+            return
+        if img.isNull():
+            self.osd(t("vs_failed"))
+        else:
+            self._vs_go(img, region)
+
+    def _vs_go(self, img, region):
+        from . import visual_search as vs
+        if region:
+            from PyQt6.QtGui import QPixmap
+            from .transcript_panel import RegionDialog
+            d = RegionDialog(QPixmap.fromImage(img), self, "vs_region_title vs_region_hint vs_region_all vs_region_use")
+            if not d.exec():
+                return
+            img = vs.crop(img, d.region)
+        site = vs.engine_name()
+        if not prefs.get("vs_ok", False):
+            if QMessageBox.question(self, t("act_lens"), t("vs_confirm", site=site)) != QMessageBox.StandardButton.Yes:
+                return
+            prefs.set("vs_ok", True)
+        try:
+            ok = vs.open_page(vs.write_page(img, t("vs_page")))
+        except OSError:
+            ok = False
+        self.osd(t("vs_opening", site=site) if ok else t("vs_failed"))
+        QTimer.singleShot((vs.KEEP_SEC + 1) * 1000, vs.cleanup)
+
     def find_similar(self):
         from .similar_dialog import SimilarDialog
         items = [i for i in self.lib.all_items if i.is_image]

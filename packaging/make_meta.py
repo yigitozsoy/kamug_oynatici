@@ -10,7 +10,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, ROOT)
 
 from kamug import __version__  # noqa: E402
-from kamug.formats import VIDEO_EXT, AUDIO_EXT, IMAGE_EXT, MODEL_EXT, NO_ASSOC_EXT  # noqa: E402
+from kamug.formats import VIDEO_EXT, AUDIO_EXT, IMAGE_EXT, MODEL_EXT, DOC_EXT, ARCHIVE_EXT, NO_ASSOC_EXT  # noqa: E402
 
 parts = [int(p) for p in __version__.split(".")[:3]] + [0]
 ver4 = tuple((parts + [0, 0, 0, 0])[:4])
@@ -36,15 +36,24 @@ VSVersionInfo(
 """
 
 
-GROUPS = (("video", "AssocVideo", VIDEO_EXT), ("audio", "AssocAudio", AUDIO_EXT),
-          ("image", "AssocImage", IMAGE_EXT), ("model", "AssocModel", MODEL_EXT))
+GROUPS = (
+    ("video", "gamma.video", "CatVideo", VIDEO_EXT),
+    ("audio", "gamma.audio", "CatAudio", AUDIO_EXT),
+    ("image", "gamma.image", "CatImage", IMAGE_EXT),
+    ("model", "gamma.model", "CatModel", MODEL_EXT),
+    ("doc", "gamma.doc", "CatDoc", DOC_EXT - ARCHIVE_EXT),
+    ("archive", "gamma.doc", "CatArchive", ARCHIVE_EXT),
+)
 
 # Kurulumdaki listede en üstte görünecek yaygın türler; gerisi alfabetik
 COMMON = [".mp4", ".mkv", ".avi", ".mov", ".webm", ".wmv", ".flv", ".m4v", ".ts", ".mpg", ".mpeg", ".3gp",
           ".mp3", ".m4a", ".flac", ".wav", ".ogg", ".opus", ".aac", ".wma",
           ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif", ".tif", ".tiff",
           ".svg", ".ico", ".jxl", ".psd",
-          ".stl", ".obj", ".glb", ".gltf", ".3mf", ".step", ".stp", ".ply", ".off", ".iges", ".igs"]
+          ".stl", ".obj", ".glb", ".gltf", ".3mf", ".step", ".stp", ".ply", ".off", ".iges", ".igs", ".gcode",
+          ".pdf", ".ai", ".docx", ".xlsx", ".xls", ".pptx", ".epub", ".fb2", ".cbz", ".cbr", ".odt", ".ods", ".odp",
+          ".rtf", ".csv", ".md", ".eml", ".ics", ".vcf", ".ttf", ".otf", ".dxf",
+          ".zip", ".7z", ".rar", ".tar", ".gz", ".sqlite", ".db", ".ipynb", ".kml", ".geojson", ".gpx", ".npy"]
 
 
 # Bu türler isteğe bağlı STEP motoruna bağlı: kurulumda "step" görevi seçilmediyse hiç kaydedilmez
@@ -57,51 +66,37 @@ def ordered(exts):
 
 
 def iss_code():
-    """Kurulumdaki "Dosya türleri" sayfasının listesini dolduran Pascal yordamı."""
-    lines = ["// make_meta.py tarafından üretildi — elle düzenlemeyin",
-             "procedure AddAssocItems(L: TNewCheckListBox; E: TStringList);",
-             "begin"]
-    for kind, msg, exts in GROUPS:
-        lines.append(f"  L.AddCheckBox(CustomMessage('{msg}'), '', 0, True, True, False, True, nil); E.Add('');")
-        for e in ordered(exts):
-            note = "CustomMessage('AssocNeedsStep')" if e in CAD_EXT else "''"
-            lines.append(f"  L.AddCheckBox('{e}', {note}, 1, True, True, False, True, nil); E.Add('{e}');")
-    lines.append("end;")
-    return "\n".join(lines) + "\n"
+    """Geriye uyumluluk için boş/kısa şablon — yeni kurulum kategori bazlıdır."""
+    return "// make_meta.py tarafından üretildi — kategori bazlı kurulum (installer.iss)\n"
 
 
 def iss_extensions():
     lines = ["; make_meta.py tarafından üretildi — elle düzenlemeyin",
              # Önceki kurulumda seçilip bu kez seçilmeyen türler kalmasın
              'Root: HKA; Subkey: "Software\\kamug\\Capabilities\\FileAssociations"; Flags: deletekey']
-    for kind, _msg, exts in GROUPS:
+    for cat, prog, _msg, exts in GROUPS:
         for e in ordered(exts):
-            prog = f"gamma.{kind}"      # ProgID adı eski addan kalır (Windows'un varsayılan uygulama seçimi buna bağlı)
             cad = e in CAD_EXT
-            only = "; Check: WizardIsTaskSelected('step')" if cad else ""   # Check'i olmayan satırlar için
-            also = " and WizardIsTaskSelected('step')" if cad else ""       # Check'i olan satırlar için
+            only = "; Check: SelStep" if cad else ""
+            also = " and SelStep" if cad else ""
             lines.append(f'Root: HKA; Subkey: "Software\\Classes\\{e}\\OpenWithProgids"; '
                          f'ValueType: string; ValueName: "{prog}"; ValueData: ""; Flags: uninsdeletevalue{only}')
             lines.append(f'Root: HKA; Subkey: "Software\\Classes\\Applications\\kamug.exe\\SupportedTypes"; '
                          f'ValueType: string; ValueName: "{e}"; ValueData: ""{only}')
-            # Kurulumdaki "Dosya türleri" sayfasında bu uzantı tikliyse:
-            #  - Varsayılan uygulamalar sayfasında kamug'un türü olur ("Varsayılan olarak ayarla" hepsini uygular)
-            #  - Kullanıcı o tür için başka bir uygulama seçmemişse doğrudan kamug ile açılır
             lines.append(f'Root: HKA; Subkey: "Software\\kamug\\Capabilities\\FileAssociations"; '
-                         f"ValueType: string; ValueName: \"{e}\"; ValueData: \"{prog}\"; Check: AssocSel('{e}'){also}")
+                         f"ValueType: string; ValueName: \"{e}\"; ValueData: \"{prog}\"; Check: CatSel('{cat}'){also}")
             lines.append(f'Root: HKA; Subkey: "Software\\Classes\\{e}"; ValueType: string; ValueData: "{prog}"; '
-                         f"Check: AssocSel('{e}'){also}")
-            if kind == "model":
-                # 3D dosyaların Windows'ta "algılanan türü" yok; sağ tık menüsü uzantı başına eklenir
+                         f"Check: CatSel('{cat}'){also}")
+            if cat == "model":
                 old = f"Software\\Classes\\SystemFileAssociations\\{e}\\shell\\GammaPlayer"   # eski ad
                 lines.append(f'Root: HKA; Subkey: "{old}"; Flags: deletekey')
                 key = f"Software\\Classes\\SystemFileAssociations\\{e}\\shell\\Kamug"
                 lines.append(f'Root: HKA; Subkey: "{key}"; ValueType: string; ValueData: "{{cm:OpenWith}}"; '
-                             f'Tasks: contextmenu; Flags: uninsdeletekey{only}')
+                             f'Check: SelContextMenu{also}; Flags: uninsdeletekey')
                 lines.append(f'Root: HKA; Subkey: "{key}"; ValueType: string; ValueName: "Icon"; '
-                             f'ValueData: "{{app}}\\{{#AppExe}}"; Tasks: contextmenu{only}')
+                             f'ValueData: "{{app}}\\{{#AppExe}}"; Check: SelContextMenu{also}')
                 lines.append(f'Root: HKA; Subkey: "{key}\\command"; ValueType: string; '
-                             f'ValueData: """{{app}}\\{{#AppExe}}"" ""%1"""; Tasks: contextmenu{only}')
+                             f'ValueData: """{{app}}\\{{#AppExe}}"" ""%1"""; Check: SelContextMenu{also}')
     return "\n".join(lines) + "\n"
 
 

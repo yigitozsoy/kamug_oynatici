@@ -7,7 +7,7 @@ from PyQt6.QtWidgets import QWidget, QHBoxLayout, QLabel, QPushButton, QToolButt
 
 from .i18n import t
 from .library import fmt_time, human_size
-from .theme import theme, fluent_style
+from .theme import theme, fluent_style, color
 
 
 class StatusBar(QWidget):
@@ -38,6 +38,11 @@ class StatusBar(QWidget):
         lay.addWidget(self.btn_info)
 
         self.lbl_pos = self._label(lay)
+        self.lbl_fmt = QLabel(self)
+        self.lbl_fmt.setObjectName("StatusFmt")
+        self.lbl_fmt.setFixedHeight(20)
+        self.lbl_fmt.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lay.addWidget(self.lbl_fmt, 0, Qt.AlignmentFlag.AlignVCenter)
         self.lbl_meta = self._label(lay)
         lay.addStretch(1)
         self.lbl_right = self._label(lay)
@@ -124,6 +129,10 @@ class StatusBar(QWidget):
         self.setFixedHeight(self.FLUENT_HEIGHT if fluent else self.HEIGHT)
         self._lay.setContentsMargins(12 if fluent else 14, 0, 12 if fluent else 14, 0)
         self._lay.setSpacing(10 if fluent else 18)
+        self.lbl_fmt.setStyleSheet(
+            f"background: {color('surface_hover')}; color: {color('text')}; "
+            "border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 600;"
+        )
         self._last = None
         self.refresh()
 
@@ -151,7 +160,7 @@ class StatusBar(QWidget):
                 pos = f"{t('n_items', n=len(items))}  ·  {folder}"
         meta, right = [], ""
         if it is not None:
-            if not fluent or it.is_playable:
+            if not fluent:
                 meta.append(it.ext.upper().lstrip("."))
             if it.width and it.height:
                 meta.append(f"{it.width} × {it.height}" if fluent else f"{it.width}×{it.height}")
@@ -182,6 +191,9 @@ class StatusBar(QWidget):
         self.fluent_zoom_box.setVisible(show_zoom)
         if show_zoom:
             self.set_model_mode(it.is_model)
+        fmt_txt = it.ext.upper().lstrip(".") if (fluent and it is not None and not it.is_stream and it.ext) else ""
+        self.lbl_fmt.setText(fmt_txt)
+        self.lbl_fmt.setVisible(bool(fmt_txt))
         txt = self.texts()
         if txt == self._last:
             return

@@ -103,6 +103,8 @@ DEFAULTS = {
     "img_histogram": False,       # görselde histogram + imlecin altındaki renk (H)
     "cull_auto_next": True,       # ayıklamada işaretleyince sonrakine geç
     "cull_reject_trash": True,    # ayıklamada X: Geri Dönüşüm Kutusu'na (kapalıysa yalnızca işaretlenir)
+    "vs_engine": "google",        # görselle arama: google (Lens) | bing
+    "vs_ok": False,               # "görsel siteye gönderilir" uyarısı bir kez onaylandı mı
     "loupe_zoom": 3,              # büyüteç (Z basılı)
     "erase_brush": 40,            # görsel düzenleyicide arka plan kaldırma yöntemi: ai (BiRefNet) | color
     "bg_ai_model": "best",      # best (~930 MB) | fast (~215 MB), birefnet.MODELS
@@ -150,6 +152,23 @@ class Prefs(_JsonStore):
             self.data["dark_variant"] = "mica"
             self.data["_v45_fluent_migrated"] = True
             self.save()
+        # Kurulum sihirbazından gelen isteğe bağlı özellik seçimleri (tek seferlik uygulanır)
+        setup_f = os.path.join(DATA_DIR, "setup_choices.json")
+        if os.path.isfile(setup_f):
+            try:
+                with open(setup_f, "r", encoding="utf-8") as f:
+                    choices = json.load(f)
+                if isinstance(choices, dict):
+                    for k in ("transcript_enabled", "yt_enabled", "show_docs"):
+                        if k in choices:
+                            self.data[k] = bool(choices[k])
+                    self.save()
+            except Exception:
+                pass
+            try:
+                os.remove(setup_f)
+            except OSError:
+                pass
 
     def get(self, key, default=None):
         if key in self.data:

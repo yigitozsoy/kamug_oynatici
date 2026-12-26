@@ -437,6 +437,7 @@ class PlayerOverlay(QWidget):
     zoom_out_clicked = pyqtSignal()
     fit_clicked = pyqtSignal()
     rotate_clicked = pyqtSignal()
+    texture_clicked = pyqtSignal()
     edit_clicked = pyqtSignal()
     # fare
     video_clicked = pyqtSignal()
@@ -645,19 +646,22 @@ class PlayerOverlay(QWidget):
         self.lbl_zoom.setFixedWidth(52)
         self.lbl_zoom.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.btn_zoom_in = OvButton("zoom_in", t("zoom_in"))
+        self.btn_texture = OvButton("texture", t("texture_off_tip"))
         self.btn_fit = OvButton("fit", t("fit"))
         self.btn_rotate = OvButton("rotate_right", t("rotate"))
         self.btn_edit = OvButton("edit", t("edit"))
         self.btn_ifull = OvButton("fullscreen", t("fullscreen_tip"))
         self.btn_zoom_out.clicked.connect(self.zoom_out_clicked.emit)
         self.btn_zoom_in.clicked.connect(self.zoom_in_clicked.emit)
+        self.btn_texture.clicked.connect(self.texture_clicked.emit)
         self.btn_fit.clicked.connect(self.fit_clicked.emit)
         self.btn_rotate.clicked.connect(self.rotate_clicked.emit)
         self.btn_edit.clicked.connect(self.edit_clicked.emit)
         self.btn_ifull.clicked.connect(self.fullscreen_clicked.emit)
+        self.btn_texture.hide()  # yalnızca 3D model modunda görünür
         self.btn_edit.hide()  # düzenleme alttaki satırda
-        for w in (self.btn_zoom_out, self.lbl_zoom, self.btn_zoom_in, self.btn_fit, self.btn_rotate,
-                  self.btn_ifull):
+        for w in (self.btn_zoom_out, self.lbl_zoom, self.btn_zoom_in, self.btn_texture, self.btn_fit,
+                  self.btn_rotate, self.btn_ifull):
             il.addWidget(w)
         self.rows.addWidget(irow)
 
@@ -884,6 +888,12 @@ class PlayerOverlay(QWidget):
         self.btn_inext.setToolTip(t("next_model") if on else t("next_image"))
         self.btn_fit.setToolTip(t("reset_view") if on else t("fit"))
         self.btn_rotate.setToolTip(t("flip_model") if on else t("rotate"))
+        self.btn_texture.setVisible(on)
+
+    def set_texture(self, on):
+        on = bool(on)
+        self.btn_texture.set_icon_name("texture" if on else "texture_off")
+        self.btn_texture.setToolTip(t("texture_off_tip") if on else t("texture_on_tip"))
 
     def set_time(self, cur, length):
         self.seekbar.set_length(length)

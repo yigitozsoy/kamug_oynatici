@@ -29,11 +29,27 @@ IMAGE_EXT = {
 
 # 3D modeller (model_io.py okur)
 MODEL_EXT = {".stl", ".obj", ".ply", ".off", ".glb", ".gltf", ".3mf",
-             ".step", ".stp", ".iges", ".igs"}   # CAD: isteğe bağlı STEP motoru (model_io.load_cad)
+             ".fbx", ".dae", ".usdz", ".usd", ".usda", ".usdc",
+             ".step", ".stp", ".iges", ".igs",
+             ".gcode", ".gco", ".gc"}   # CAD: isteğe bağlı STEP motoru; G-code: 3B takım yolu
+
+# Belgeler (salt okunur hızlı görüntüleme — doc_viewer.py; varsayılanda klasör taramasında gizli)
+PDF_EXT = {".pdf", ".ai"}
+SHEET_EXT = {".xlsx", ".xlsm", ".xls", ".ods", ".csv", ".tsv", ".sqlite", ".sqlite3", ".db", ".npy", ".npz"}
+COMIC_EXT = {".cbz", ".cbr"}
+FONT_EXT = {".ttf", ".otf", ".woff", ".woff2"}
+ARCHIVE_EXT = {".zip", ".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".jar", ".apk", ".whl"}
+DXF_EXT = {".dxf"}
+RICH_DOC_EXT = {".docx", ".odt", ".pptx", ".odp", ".epub", ".fb2", ".rtf", ".eml", ".ics", ".vcf", ".ipynb", ".kml", ".geojson", ".gpx"}
+TEXT_EXT = {".txt", ".md", ".markdown", ".json", ".xml", ".yaml", ".yml", ".ini", ".cfg", ".conf",
+            ".toml", ".env", ".log", ".tex", ".pem", ".py", ".c", ".cpp", ".h", ".hpp", ".cs", ".js",
+            ".jsx", ".tsx", ".css", ".scss", ".html", ".htm", ".sql", ".sh", ".ps1", ".bat",
+            ".go", ".rs", ".java", ".php", ".rb", ".swift", ".kt", ".r"} | RICH_DOC_EXT
+DOC_EXT = PDF_EXT | SHEET_EXT | COMIC_EXT | FONT_EXT | ARCHIVE_EXT | DXF_EXT | TEXT_EXT
 
 SUBTITLE_EXT = {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".smi", ".sami", ".txt", ".usf", ".ttml", ".dfxp", ".mpl", ".jss"}
 
-ALL_MEDIA_EXT = VIDEO_EXT | AUDIO_EXT | IMAGE_EXT | MODEL_EXT
+ALL_MEDIA_EXT = VIDEO_EXT | AUDIO_EXT | IMAGE_EXT | MODEL_EXT | DOC_EXT
 
 # kamug açabilir ama Windows'ta asıl sahibi başkası olan türler: kurulum hiç kaydetmez, eski kayıtlar açılışta
 # geri verilir (shell.release_system_types). .msp = Windows Installer yaması (eski Paint resmi değil).
@@ -59,7 +75,7 @@ def foreign_file(path: str) -> bool:
     """Dosya kamug'un açabileceği bir medya değil mi (kurulum paketi, program, kaynak kodu)? İçeriğe bakar;
     okunamazsa False (kamug kendi hata mesajını gösterir)."""
     e = ext_of(path)
-    if e not in ALL_MEDIA_EXT:
+    if e not in (VIDEO_EXT | AUDIO_EXT | IMAGE_EXT | MODEL_EXT):
         return False
     try:
         with open(path, "rb") as f:
@@ -80,6 +96,7 @@ KIND_VIDEO = "video"
 KIND_AUDIO = "audio"
 KIND_IMAGE = "image"
 KIND_MODEL = "model"
+KIND_DOC = "doc"
 
 
 def ext_of(path: str) -> str:
@@ -96,6 +113,8 @@ def kind_of(path: str):
         return KIND_IMAGE
     if e in MODEL_EXT:
         return KIND_MODEL
+    if e in DOC_EXT:
+        return KIND_DOC
     return None
 
 

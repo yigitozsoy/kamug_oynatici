@@ -96,7 +96,40 @@ def serve(server, win):
     server.newConnection.connect(on_conn)
 
 
+def _install_crash_log():
+    """Beklenmedik C++ veya Python çökmelerini %LOCALAPPDATA%\\kamug\\crash.log dosyasına yazar."""
+    try:
+        import faulthandler
+        import traceback
+        from datetime import datetime
+        from .config import DATA_DIR
+        os.makedirs(DATA_DIR, exist_ok=True)
+        log_path = os.path.join(DATA_DIR, "crash.log")
+        fh = open(log_path, "a", encoding="utf-8", buffering=1)
+        faulthandler.enable(file=fh, all_threads=True)
+        _orig = sys.excepthook
+
+        def _hook(exc_type, exc_val, exc_tb):
+            try:
+                fh.write(f"\n--- {datetime.now().isoformat(timespec='seconds')} ---\n")
+                traceback.print_exception(exc_type, exc_val, exc_tb, file=fh)
+                fh.flush()
+            except Exception:
+                pass
+            _orig(exc_type, exc_val, exc_tb)
+
+        sys.excepthook = _hook
+        return fh
+    except Exception:
+        return None
+
+
+_CRASH_FH = None
+
+
 def main():
+    global _CRASH_FH
+    _CRASH_FH = _install_crash_log()
     # Kaynaktan çalışırken (python.exe) görev çubuğunda Python simgesi çıkmasın diye ayrı kimlik veriyoruz.
     # Kurulu exe'de VERMİYORUZ: açık kimliği olan pencerenin simgesini görev çubuğu o kimliği taşıyan bir
     # kısayoldan arıyor, bulamayınca düz pencere simgesi gösteriyordu. Kimlik verilmezse Windows kamug.exe'nin

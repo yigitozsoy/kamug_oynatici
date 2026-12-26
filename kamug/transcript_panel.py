@@ -404,9 +404,10 @@ class RowView(QListView):
 class RegionDialog(QDialog):
     """Karenin üstünde fareyle dikdörtgen çizilir → (x, y, w, h) 0-1 arası; Tüm ekran → None."""
 
-    def __init__(self, image_path, parent=None):
+    def __init__(self, image_path, parent=None, texts="ocr_region_title ocr_region_hint ocr_whole_screen ocr_use_region"):
         super().__init__(parent)
-        self.setWindowTitle(t("ocr_region_title"))
+        title, hint_key, all_key, use_key = texts.split()
+        self.setWindowTitle(t(title))
         self.region = None
         img = QPixmap(image_path)
         scr = self.screen().availableGeometry() if self.screen() else QRect(0, 0, 1280, 800)
@@ -414,7 +415,7 @@ class RegionDialog(QDialog):
         if not img.isNull() and (img.width() > maxw or img.height() > maxh):
             img = img.scaled(maxw, maxh, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         lay = QVBoxLayout(self)
-        hint = QLabel(t("ocr_region_hint"))
+        hint = QLabel(t(hint_key))
         hint.setObjectName("Secondary")
         lay.addWidget(hint)
         self.lbl = QLabel()
@@ -427,9 +428,9 @@ class RegionDialog(QDialog):
         self._origin = None
         row = QHBoxLayout()
         row.addStretch(1)
-        self.btn_all = QPushButton(t("ocr_whole_screen"))
+        self.btn_all = QPushButton(t(all_key))
         self.btn_all.clicked.connect(lambda: (setattr(self, "region", None), self.accept()))
-        self.btn_ok = QPushButton(t("ocr_use_region"))
+        self.btn_ok = QPushButton(t(use_key))
         self.btn_ok.setEnabled(False)
         self.btn_ok.setDefault(True)
         self.btn_ok.clicked.connect(self.accept)

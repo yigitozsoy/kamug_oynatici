@@ -266,6 +266,7 @@ class TitleBar(QWidget):
         for key, ic, tip_key, chk in (
             ("rotate", "rotate_fluent", "rotate", False),
             ("delete", "delete_fluent", "act_delete", False),
+            ("print", "print_fluent", "act_print", False),
             ("folder_panel", "folder_open", "toggle_panel", True),
             ("pin", "pin_outline", "pin_tip", True),
             ("series", "tv", "act_series", False),
@@ -405,6 +406,7 @@ class TitleBar(QWidget):
         self._item_name = ""
         self._item_kind = None
         self._item_stream = False
+        self._item_printable = False
         self._series_mode = None
         self.lbl_filename = QLabel("", self)
         self.lbl_filename.setObjectName("TitleFilename")
@@ -467,6 +469,8 @@ class TitleBar(QWidget):
         self._item_name = item.name if item else ""
         self._item_kind = item.kind if item else None
         self._item_stream = bool(item is not None and item.is_stream)
+        from .formats import IMAGE_EXT, PDF_EXT, TEXT_EXT, ext_of
+        self._item_printable = bool(item is not None and not item.is_stream and ext_of(item.path) in (IMAGE_EXT | PDF_EXT | TEXT_EXT))
         if item is None:
             self._series_mode = None
         is_img = self._item_kind == "image"
@@ -583,9 +587,10 @@ class TitleBar(QWidget):
         k = self._item_kind
         stream = self._item_stream
         vis = {
-            "edit": (k != "model") and not stream,
+            "edit": (k not in ("model", "doc")) and not stream,
             "rotate": k == "model",
             "delete": not stream,
+            "print": self._item_printable,
             "folder_panel": not stream,
             "pin": self._pin_allowed,
             "series": k == "video" and self._series_mode is not None and not stream,

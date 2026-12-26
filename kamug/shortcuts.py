@@ -31,11 +31,13 @@ SHORTCUTS = [
     ("A", "sc_stretch"),
     ("E", "sc_edit"),
     ("Ctrl + O / Ctrl + Shift + O", "sc_open"),
+    ("Ctrl + P", "sc_print"),
     ("Ctrl + T", "sc_pin"),
     ("Ctrl + D", "sc_theme"),
     ("Ctrl + {wheel}", "sc_zoom"),
     ("+ / − / 0 / 1 / R ({image})", "sc_image"),
     ("O / H / Z ({image})", "sc_image_tools"),
+    ("Ctrl + L / Ctrl + Shift + L", "sc_lens"),
     ("C · P / X / U / 0 – 5 ({image})", "sc_cull"),
     ("{drag} / {wheel} / 0 / R / W / G / D (3D)", "sc_model"),
     ("1 – 9 (3D)", "sc_model_keys"),
@@ -96,6 +98,12 @@ def handle_key(w, e) -> bool:
             w.open_folder_dialog()
         else:
             w.open_file_dialog()
+        return True
+    if ctrl and k == K.Key_P:
+        w.print_current()
+        return True
+    if ctrl and k == K.Key_L and (image or (playable and cur.is_video)):
+        w.visual_search(region=shift)
         return True
     if ctrl and k == K.Key_T:
         w.set_pinned(not w._pinned)

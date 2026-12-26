@@ -5,7 +5,7 @@ import os
 import random
 from datetime import datetime
 
-from .formats import kind_of, KIND_VIDEO, KIND_AUDIO, KIND_IMAGE, KIND_MODEL, ext_of
+from .formats import kind_of, KIND_VIDEO, KIND_AUDIO, KIND_IMAGE, KIND_MODEL, KIND_DOC, ext_of
 
 try:
     _StrCmpLogicalW = ctypes.windll.shlwapi.StrCmpLogicalW
@@ -55,6 +55,10 @@ class MediaItem:
     @property
     def is_model(self):
         return self.kind == KIND_MODEL
+
+    @property
+    def is_doc(self):
+        return self.kind == KIND_DOC
 
     @property
     def is_playable(self):
@@ -118,7 +122,7 @@ def fmt_time(ms: int) -> str:
 
 
 class Library:
-    FILTERS = ("all", "video", "audio", "image", "model")
+    FILTERS = ("all", "video", "audio", "image", "model", "doc")
     SORTS = ("explorer", "name", "name_desc", "date", "date_asc", "size", "size_asc", "type")
 
     def __init__(self):
@@ -133,15 +137,31 @@ class Library:
         self.extra_paths = []    # klasör dışından sürüklenen tekil dosyalar
 
     # ---------------------------------------------------------------- yükleme
-    def scan_folder(self, folder: str):
+    _SKIP_NAMES = {"desktop.ini", "thumbs.db", ".ds_store"}
+
+    @classmethod
+    def _is_hidden_system(cls, entry, st) -> bool:
+        name = entry.name
+        if name.lower() in cls._SKIP_NAMES or name.startswith("~$"):
+            return True
+        attrs = getattr(st, "st_file_attributes", 0)
+        return bool(attrs & (0x2 | 0x4))   # FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM
+
+    def scan_folder(self, folder: str, include_docs: bool = None):
+        from . import layout_prefs as lp
+        show_docs = bool(lp.get("show_docs")) if include_docs is None else bool(include_docs)
         found = []
         try:
             with os.scandir(folder) as it:
                 for e in it:
                     try:
-                        if e.is_file() and kind_of(e.name):
-                            st = e.stat()
-                            found.append(MediaItem(e.path, st.st_size, st.st_mtime))
+                        if e.is_file():
+                            k = kind_of(e.name)
+                            if k and (k != KIND_DOC or show_docs):
+                                st = e.stat()
+                                if self._is_hidden_system(e, st):
+                                    continue
+                                found.append(MediaItem(e.path, st.st_size, st.st_mtime))
                     except OSError:
                         continue
         except OSError:
@@ -157,7 +177,12 @@ class Library:
             folder, target = os.path.dirname(path), path
         old = {os.path.normcase(i.path): i for i in self.all_items}
         self.folder = folder
-        items = self.scan_folder(folder)
+        # Doğrudan bir belge açıldıysa o klasördeki diğer belgeler de yan listede görünsün
+        want_docs = True if (target and kind_of(target) == KIND_DOC) else None
+        items = self.scan_folder(folder, include_docs=want_docs)
+        # Yalnızca PDF/belge içeren bir klasör açıldıysa belgeleri otomatik göster
+        if target is None and not items and want_docs is None:
+            items = self.scan_folder(folder, include_docs=True)
         # Önceden hesaplanmış süre/çözünürlük bilgilerini koru
         for it in items:
             prev = old.get(os.path.normcase(it.path))
@@ -194,7 +219,8 @@ class Library:
         cur_path = self.current.path if self.current else None
         old_set = {os.path.normcase(i.path) for i in self.all_items}
         old = {os.path.normcase(i.path): i for i in self.all_items}
-        items = self.scan_folder(self.folder)
+        want_docs = True if (self.current is not None and self.current.is_doc) else None
+        items = self.scan_folder(self.folder, include_docs=want_docs)
         new_set = {os.path.normcase(i.path) for i in items}
         if new_set == old_set:
             return False

@@ -295,8 +295,8 @@ _NEVER_LOW_RISK = {".svg", ".svgz", ".eps", ".swf", ".msp", ".ts", ".obj"}
 
 
 def low_risk_exts():
-    from .formats import ALL_MEDIA_EXT as allx
-    return sorted(e for e in allx if e not in _NEVER_LOW_RISK)
+    from .formats import VIDEO_EXT, AUDIO_EXT, IMAGE_EXT, MODEL_EXT
+    return sorted(e for e in (VIDEO_EXT | AUDIO_EXT | IMAGE_EXT | MODEL_EXT) if e not in _NEVER_LOW_RISK)
 
 
 def _read_low_risk():

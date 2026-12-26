@@ -18,7 +18,7 @@ GROUPS = {
                 ["theater", 1], ["fullscreen", 1], ["dock", 1]],
                ("play",)),
     "infobar": ("info_layout",
-                [["series", 1], ["transcript", 1], ["edit", 1], ["ocr", 0], ["location", 1], ["snapshot", 1], ["subtitle", 1], ["download", 1], ["reveal", 1], ["info", 1], ["delete", 1],
+                [["series", 1], ["transcript", 1], ["edit", 1], ["print", 1], ["ocr", 0], ["lens", 0], ["location", 1], ["snapshot", 1], ["subtitle", 1], ["download", 1], ["reveal", 1], ["info", 1], ["delete", 1],
                  ["more", 1]],
                 ()),
 }
@@ -55,6 +55,7 @@ BEHAVIOR_DEFAULTS = {
     "image_alpha_bg": "checker",     # saydam görsellerin altı: dama ya da "#rrggbb"
     "model_thumb_count": 20,         # 3D küçük resim: açık dosyaya en yakın kaç model (0 = sınırsız)
     "model_thumb_mb": 20,             # 3D küçük resim: bu boyuttan (MB) büyük dosyalar otomatik çizilmez (0 = sınırsız)
+    "show_docs": False,               # Klasör taramasında belgeleri (PDF, Excel, metin) göster (varsayılan kapalı)
 }
 
 PERSONAL_KEYS = [g[0] for g in GROUPS.values()] + list(BEHAVIOR_DEFAULTS.keys())

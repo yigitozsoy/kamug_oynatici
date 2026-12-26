@@ -54,8 +54,20 @@ FRAG = """
 uniform vec4 u_color;
 uniform int u_usecol;
 uniform int u_usetex;
+uniform int u_usenrm;
+uniform int u_usemr;
+uniform int u_useem;
+uniform int u_useao;
+uniform float u_metal;
+uniform float u_rough;
+uniform float u_nrmscale;
+uniform vec3 u_emissive;
 uniform int u_flat;
 uniform sampler2D u_tex;
+uniform sampler2D u_nrmtex;
+uniform sampler2D u_mrtex;
+uniform sampler2D u_emtex;
+uniform sampler2D u_aotex;
 uniform int u_clipon;
 uniform vec4 u_clip;                       // kesit düzlemi: normal (xyz) ve konum (w), model dönüşünden sonra
 varying vec3 v_n;
@@ -63,6 +75,20 @@ varying vec3 v_c;
 varying vec2 v_uv;
 varying vec3 v_p;
 varying vec3 v_w;
+vec3 perturbNormal(vec3 N, vec3 p, vec2 uv) {
+    vec3 dp1 = dFdx(p);
+    vec3 dp2 = dFdy(p);
+    vec2 duv1 = dFdx(uv);
+    vec2 duv2 = dFdy(uv);
+    vec3 dp2perp = cross(dp2, N);
+    vec3 dp1perp = cross(N, dp1);
+    vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float invmax = inversesqrt(max(dot(T, T), dot(B, B)) + 1e-8);
+    vec3 mapN = texture2D(u_nrmtex, uv).xyz * 2.0 - 1.0;
+    mapN.xy *= u_nrmscale;
+    return normalize(T * (mapN.x * invmax) + B * (mapN.y * invmax) + N * mapN.z);
+}
 void main() {
     if (u_clipon == 1 && dot(v_w, u_clip.xyz) > u_clip.w) discard;
     if (u_flat == 1) { gl_FragColor = u_color; return; }
@@ -74,12 +100,36 @@ void main() {
     vec3 n = normalize(v_n);
     vec3 V = normalize(-v_p);
     if (dot(n, V) < 0.0) n = -n;          // iki yüzlü: ters normalli ağlar da aydınlık görünür
+    if (u_usenrm == 1) n = perturbNormal(n, v_p, v_uv);
+    float metal = clamp(u_metal, 0.0, 1.0);
+    float rough = clamp(u_rough, 0.06, 1.0);
+    if (u_usemr == 1) {
+        vec4 mr = texture2D(u_mrtex, v_uv);
+        rough = clamp(rough * mr.g, 0.06, 1.0);
+        metal = clamp(metal * mr.b, 0.0, 1.0);
+    }
+    float ao = (u_useao == 1) ? texture2D(u_aotex, v_uv).r : 1.0;
     vec3 L1 = normalize(vec3(0.45, 0.65, 0.75));
     vec3 L2 = normalize(vec3(-0.7, 0.15, 0.35));
-    float hemi = mix(0.26, 0.40, n.y * 0.5 + 0.5);
-    float diff = 0.45 * max(dot(n, L1), 0.0) + 0.15 * max(dot(n, L2), 0.0) + 0.32 * max(dot(n, V), 0.0);
-    float spec = pow(max(dot(n, normalize(L1 + V)), 0.0), 48.0) * 0.15;
-    gl_FragColor = vec4(base.rgb * (hemi + diff) + vec3(spec), base.a);
+    float hemi = mix(0.26, 0.42, n.y * 0.5 + 0.5);
+    float d1 = max(dot(n, L1), 0.0);
+    float d2 = max(dot(n, L2), 0.0);
+    float dv = max(dot(n, V), 0.0);
+    float diff = (0.45 * d1 + 0.16 * d2 + 0.30 * dv) * (1.0 - metal * 0.75);
+    float shininess = mix(160.0, 6.0, rough * rough);
+    float s1 = pow(max(dot(n, normalize(L1 + V)), 0.0), shininess);
+    float s2 = pow(max(dot(n, normalize(L2 + V)), 0.0), shininess * 0.6);
+    vec3 F0 = mix(vec3(0.04), base.rgb, metal);
+    float fres = pow(1.0 - dv, 4.0);
+    vec3 F = F0 + (1.0 - F0) * fres;
+    float specScale = mix(0.65, 0.12, rough);
+    vec3 spec = F * (s1 * 0.9 + s2 * 0.35) * specScale;
+    vec3 R = reflect(-V, n);
+    vec3 env = mix(vec3(0.22), vec3(0.55), R.y * 0.5 + 0.5) * F * (1.0 - rough * 0.75) * (0.25 + 0.75 * metal);
+    vec3 em = u_emissive;
+    if (u_useem == 1) em *= texture2D(u_emtex, v_uv).rgb;
+    vec3 lit = base.rgb * (hemi * ao + diff) + spec + env * ao + em;
+    gl_FragColor = vec4(lit, base.a);
 }
 """
 
@@ -145,7 +195,8 @@ class _GLView(QOpenGLWindow):
         self.setFlag(Qt.WindowType.WindowDoesNotAcceptFocus, True)
         self.model = None
         self._pending = None          # GL hazır olmadan gelen model
-        self._gpu = []                # [(part, {attr: QOpenGLBuffer}, texture, count)]
+        self._gpu = []                # [(part, {attr: QOpenGLBuffer}, {slot: QOpenGLTexture}, count)]
+        self._tex_pool = []           # benzersiz QOpenGLTexture nesneleri (paylaşılan dokular tek kez yüklenir)
         self._grid = None             # (buffer, count)
         self._grid_dirty = False
         self._gl = None
@@ -154,6 +205,7 @@ class _GLView(QOpenGLWindow):
         self.wireframe = False
         self.show_grid = True
         self.show_dims = False
+        self.show_textures = True
         self._transparent = False     # saydam PNG için ekran dışı çizim
         self._offscreen = False       # image(): FBO'ya çiziliyor
         self.autorotate = False
@@ -169,6 +221,14 @@ class _GLView(QOpenGLWindow):
         self._spin.setInterval(16)
         self._spin.timeout.connect(self._spin_tick)
         self._last_spin = 0.0
+        self._anim_idx = 0
+        self._anim_playing = False
+        self._anim_t = 0.0
+        self._anim_last = 0.0
+        self._anim_mats = {}
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(16)
+        self._anim_timer.timeout.connect(self._anim_tick)
 
     # ------------------------------------------------------------------ dış arayüz
     def set_model(self, model):
@@ -178,17 +238,144 @@ class _GLView(QOpenGLWindow):
         self.section = None
         self.section_pos = 0.5
         self._pending = model
+        self._anim_idx = 0
+        self._anim_t = 0.0
+        self._anim_mats = {}
+        self.set_anim_playing(bool(getattr(model, "animations", None)))
         self.reset_view(emit=True)
         self.update()
 
     def clear(self):
+        self.set_anim_playing(False)
         self.model = None
         self._pending = None
+        self._anim_mats = {}
         if self._gl is not None:
             self.makeCurrent()
             self._free()
             self.doneCurrent()
         self.update()
+
+    def has_animations(self):
+        return bool(self.model and getattr(self.model, "animations", None))
+
+    def set_anim_index(self, idx):
+        if not self.has_animations():
+            return
+        if idx is None or idx < 0 or idx >= len(self.model.animations):
+            self.set_anim_playing(False)
+            self._anim_mats = {}
+            self.update()
+            return
+        self._anim_idx = int(idx)
+        self._anim_t = 0.0
+        self.set_anim_playing(True)
+
+    def set_anim_playing(self, on):
+        on = bool(on) and self.has_animations()
+        self._anim_playing = on
+        if on:
+            self._anim_last = time.perf_counter()
+            self._eval_anim(self._anim_t)
+            self._anim_timer.start()
+        else:
+            self._anim_timer.stop()
+        self.update()
+
+    def _anim_tick(self):
+        if not self._anim_playing or not self.has_animations():
+            self._anim_timer.stop()
+            return
+        now = time.perf_counter()
+        dt = min(0.1, now - self._anim_last)
+        self._anim_last = now
+        an = self.model.animations[self._anim_idx]
+        dur = max(1e-4, float(an["duration"]))
+        self._anim_t = (self._anim_t + dt) % dur
+        self._eval_anim(self._anim_t)
+        self.update()
+
+    def _eval_anim(self, t_sec):
+        m = self.model
+        if not m or not m._anim_nodes or not m.animations:
+            self._anim_mats = {}
+            return
+        from .model_io import _quat_mat
+        an = m.animations[self._anim_idx]
+        nodes = m._anim_nodes
+        trs = [{"t": nd["t"].copy(), "r": nd["r"].copy(), "s": nd["s"].copy(), "m": nd["m"]} for nd in nodes]
+        for ch in an["channels"]:
+            ni = ch["node"]
+            if ni >= len(trs):
+                continue
+            times = ch["times"]
+            vals = ch["values"]
+            interp = ch["interp"]
+            if t_sec <= times[0]:
+                i0, i1, alpha = 0, 0, 0.0
+            elif t_sec >= times[-1]:
+                i0, i1, alpha = len(times) - 1, len(times) - 1, 0.0
+            else:
+                i1 = int(np.searchsorted(times, t_sec, side="right"))
+                i0 = max(0, i1 - 1)
+                i1 = min(len(times) - 1, i1)
+                span = times[i1] - times[i0]
+                alpha = (t_sec - times[i0]) / span if span > 1e-9 else 0.0
+            stride = 3 if interp == "CUBICSPLINE" else 1
+            v0 = vals[i0 * stride + (1 if stride == 3 else 0)]
+            v1 = vals[i1 * stride + (1 if stride == 3 else 0)]
+            if interp == "STEP" or i0 == i1:
+                v = v0
+            elif ch["path"] == "rotation":
+                q0 = v0 / (np.linalg.norm(v0) or 1.0)
+                q1 = v1 / (np.linalg.norm(v1) or 1.0)
+                dot = float(np.dot(q0, q1))
+                if dot < 0.0:
+                    q1, dot = -q1, -dot
+                if dot > 0.9995:
+                    v = q0 + alpha * (q1 - q0)
+                else:
+                    th = math.acos(min(1.0, dot))
+                    s = math.sin(th)
+                    v = (math.sin((1.0 - alpha) * th) * q0 + math.sin(alpha * th) * q1) / s
+                v = v / (np.linalg.norm(v) or 1.0)
+            else:
+                v = v0 + alpha * (v1 - v0)
+            k = {"translation": "t", "rotation": "r", "scale": "s"}[ch["path"]]
+            trs[ni][k] = v[:len(trs[ni][k])]
+            trs[ni]["m"] = None
+
+        local = []
+        for x in trs:
+            if x["m"] is not None:
+                local.append(x["m"])
+            else:
+                T = np.eye(4)
+                T[:3, 3] = x["t"]
+                Rm = _quat_mat(x["r"])
+                S = np.diag([x["s"][0], x["s"][1], x["s"][2], 1.0])
+                local.append(T @ Rm @ S)
+        world = [None] * len(nodes)
+
+        def get_world(i, depth=0):
+            if world[i] is not None:
+                return world[i]
+            p = nodes[i]["parent"]
+            if p < 0 or p >= len(nodes) or depth > 64:
+                world[i] = local[i]
+            else:
+                world[i] = get_world(p, depth + 1) @ local[i]
+            return world[i]
+
+        c = m.center.astype(np.float64)
+        Tc = np.eye(4); Tc[:3, 3] = c
+        Tci = np.eye(4); Tci[:3, 3] = -c
+        mats = {}
+        for ni, rinv in (m._anim_rest_inv or {}).items():
+            if ni < len(nodes):
+                D = Tci @ get_world(ni) @ rinv @ Tc
+                mats[ni] = QMatrix4x4(*D.reshape(-1).astype(float).tolist())
+        self._anim_mats = mats
 
     def reset_view(self, emit=True):
         self.yaw, self.pitch = self.DEF_YAW, self.DEF_PITCH
@@ -269,6 +456,10 @@ class _GLView(QOpenGLWindow):
 
     def set_dims(self, on):
         self.show_dims = bool(on)
+        self.update()
+
+    def set_textures(self, on):
+        self.show_textures = bool(on)
         self.update()
 
     def set_autorotate(self, on):
@@ -408,12 +599,13 @@ class _GLView(QOpenGLWindow):
         self._pending = self.model
 
     def _free(self):
-        for part, bufs, tex, n in self._gpu:
+        for part, bufs, texs, n in self._gpu:
             for b in bufs.values():
                 b.destroy()
-            if tex is not None:
-                tex.destroy()
+        for tx in self._tex_pool:
+            tx.destroy()
         self._gpu = []
+        self._tex_pool = []
         if self._grid is not None:
             self._grid[0].destroy()
             self._grid = None
@@ -428,21 +620,37 @@ class _GLView(QOpenGLWindow):
         b.release()
         return b
 
+    @staticmethod
+    def _make_tex(qimg):
+        tex = QOpenGLTexture(qimg.flipped(Qt.Orientation.Vertical))
+        tex.setMinificationFilter(QOpenGLTexture.Filter.LinearMipMapLinear)
+        tex.setMagnificationFilter(QOpenGLTexture.Filter.Linear)
+        tex.setWrapMode(QOpenGLTexture.WrapMode.Repeat)
+        return tex
+
     def _upload(self, model):
         self._free()
+        # Aynı QImage'i paylaşan parçalar (ör. 50 parçalık tek dokulu GLB) GPU'ya tek kez yüklenir
+        cache = {}
         for part in model.parts:
             bufs = {0: self._vbo(part.pos - model.center), 1: self._vbo(part.nrm)}
             if part.col is not None:
                 bufs[2] = self._vbo(part.col)
-            tex = None
-            if part.texture is not None and part.uv is not None:
-                bufs[3] = self._vbo(part.uv)
-                # OpenGL'de t=0 ilk yüklenen satırdır; iç UV düzeni (OBJ gibi) v=0'ı resmin altı sayar
-                tex = QOpenGLTexture(part.texture.flipped(Qt.Orientation.Vertical))
-                tex.setMinificationFilter(QOpenGLTexture.Filter.LinearMipMapLinear)
-                tex.setMagnificationFilter(QOpenGLTexture.Filter.Linear)
-                tex.setWrapMode(QOpenGLTexture.WrapMode.Repeat)
-            self._gpu.append((part, bufs, tex, len(part.pos)))
+            texs = {}
+            if part.uv is not None:
+                for slot, img in ((0, part.texture), (1, part.normal_tex), (2, part.mr_tex),
+                                  (3, part.emissive_tex), (4, part.ao_tex)):
+                    if img is not None:
+                        key = id(img)
+                        tx = cache.get(key)
+                        if tx is None:
+                            tx = self._make_tex(img)
+                            cache[key] = tx
+                            self._tex_pool.append(tx)
+                        texs[slot] = tx
+                if texs:
+                    bufs[3] = self._vbo(part.uv)
+            self._gpu.append((part, bufs, texs, len(part.pos)))
         self._grid = self._make_grid()
 
     def _make_grid(self):
@@ -531,6 +739,10 @@ class _GLView(QOpenGLWindow):
         p.setUniformValue("u_mvp", mvp)
         p.setUniformValue("u_mv", mv)
         p.setUniformValue("u_tex", 0)
+        p.setUniformValue("u_nrmtex", 1)
+        p.setUniformValue("u_mrtex", 2)
+        p.setUniformValue("u_emtex", 3)
+        p.setUniformValue("u_aotex", 4)
         p.setUniformValue("u_m", self._rot)
         p.setUniformValue("u_clipon", 0)
         dark = bg.lightness() < 128   # çizgi rengi arka plana göre
@@ -560,16 +772,49 @@ class _GLView(QOpenGLWindow):
         p.setUniformValue("u_flat", 0)
         # önce opak parçalar, sonra yarı saydamlar
         items = sorted(self._gpu, key=lambda g: g[0].color[3] < 0.99)
-        for part, bufs, tex, n in items:
+        for part, bufs, texs, n in items:
             self._bind_part(p, bufs)
-            p.setUniformValue("u_color", *[float(c) for c in part.color])
-            p.setUniformValue("u_usecol", 1 if 2 in bufs else 0)
-            p.setUniformValue("u_usetex", 1 if tex is not None else 0)
-            if tex is not None:
-                tex.bind(0)
+            am = self._anim_mats.get(part.node_id) if part.node_id is not None else None
+            if am is not None:
+                pm = self._rot * am
+                pmv = view * pm
+                p.setUniformValue("u_m", pm)
+                p.setUniformValue("u_mv", pmv)
+                p.setUniformValue("u_mvp", proj * pmv)
+            else:
+                p.setUniformValue("u_m", self._rot)
+                p.setUniformValue("u_mv", mv)
+                p.setUniformValue("u_mvp", mvp)
+            if self.show_textures:
+                p.setUniformValue("u_color", *[float(c) for c in part.color])
+                p.setUniformValue("u_usecol", 1 if 2 in bufs else 0)
+                p.setUniformValue("u_usetex", 1 if 0 in texs else 0)
+                p.setUniformValue("u_usenrm", 1 if 1 in texs else 0)
+                p.setUniformValue("u_usemr", 1 if 2 in texs else 0)
+                p.setUniformValue("u_useem", 1 if 3 in texs else 0)
+                p.setUniformValue("u_useao", 1 if 4 in texs else 0)
+                p.setUniformValue("u_metal", float(part.metallic))
+                p.setUniformValue("u_rough", float(part.roughness))
+                p.setUniformValue("u_nrmscale", float(part.normal_scale))
+                p.setUniformValue("u_emissive", *[float(e) for e in part.emissive])
+                for slot, tx in texs.items():
+                    tx.bind(slot)
+            else:
+                p.setUniformValue("u_color", 0.78, 0.78, 0.80, float(part.color[3]))
+                p.setUniformValue("u_usecol", 0)
+                p.setUniformValue("u_usetex", 0)
+                p.setUniformValue("u_usenrm", 0)
+                p.setUniformValue("u_usemr", 0)
+                p.setUniformValue("u_useem", 0)
+                p.setUniformValue("u_useao", 0)
+                p.setUniformValue("u_metal", 0.0)
+                p.setUniformValue("u_rough", 0.55)
+                p.setUniformValue("u_nrmscale", 1.0)
+                p.setUniformValue("u_emissive", 0.0, 0.0, 0.0)
             gl.glDrawArrays(GL_TRIANGLES, 0, n)
-            if tex is not None:
-                tex.release(0)
+            if self.show_textures:
+                for slot, tx in texs.items():
+                    tx.release(slot)
         gl.glDisable(GL_POLYGON_OFFSET_FILL)
 
         if self.wireframe:

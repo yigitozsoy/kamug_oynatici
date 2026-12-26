@@ -5,8 +5,8 @@ import time
 from ctypes import wintypes
 
 from PyQt6.QtCore import Qt, QTimer, QPoint, QRect, QEvent, QFileSystemWatcher, QObject
-from PyQt6.QtGui import QGuiApplication, QCursor, QImage, QColor
-from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget, QFileDialog, QMessageBox, QMenu, QApplication, QLabel, QInputDialog)
+from PyQt6.QtGui import QGuiApplication, QCursor, QImage, QColor, QKeySequence, QShortcut
+from PyQt6.QtWidgets import (QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget, QFileDialog, QMessageBox, QMenu, QApplication, QLabel, QInputDialog, QPushButton)
 
 from . import thumbs
 from . import background
@@ -62,7 +62,7 @@ class MONITORINFO(ctypes.Structure):
                 ("dwFlags", wintypes.DWORD)]
 SWP_FLAGS = 0x0002 | 0x0001 | 0x0010  # NOMOVE | NOSIZE | NOACTIVATE
 
-PAGE_HOME, PAGE_VIDEO, PAGE_AUDIO, PAGE_IMAGE, PAGE_MODEL = 0, 1, 2, 3, 4
+PAGE_HOME, PAGE_VIDEO, PAGE_AUDIO, PAGE_IMAGE, PAGE_MODEL, PAGE_DOC = 0, 1, 2, 3, 4, 5
 SPEEDS = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 3.0]
 ASPECTS = [None, "16:9", "4:3", "1:1", "16:10", "21:9", "2.35:1", "9:16"]
 
@@ -399,8 +399,32 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.viewer3d = None
         self._model_cache = {}
         self.stack.addWidget(self.model_host)
+        # Salt okunur belge görüntüleyici (PDF, Excel, metin): ilk belgede tembel oluşturulur
+        self.doc_host = QWidget()
+        self._doc_lay = QVBoxLayout(self.doc_host)
+        self._doc_lay.setContentsMargins(0, 0, 0, 0)
+        self.doc_viewer = None
+        self.stack.addWidget(self.doc_host)
         self.player_area.installEventFilter(self)
         self.toast = Toast(self.player_area)
+        # Arşiv içi gezinti yığını: [(arşiv_yolu, alt_klasör, parola), ...]
+        self._archive_stack = []
+        self._arc_nav_internal = False
+        self._arc_restore = None
+        self._arc_bar = QWidget(self.main_col)
+        self._arc_bar.setObjectName("ArchiveBackBar")
+        _abl = QHBoxLayout(self._arc_bar)
+        _abl.setContentsMargins(10, 4, 10, 4)
+        self._arc_back_btn = QPushButton("", self._arc_bar)
+        self._arc_back_btn.setFlat(True)
+        self._arc_back_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._arc_back_btn.clicked.connect(self._return_to_parent_archive)
+        _abl.addWidget(self._arc_back_btn)
+        _abl.addStretch(1)
+        self._arc_bar.hide()
+        self.main_lay.addWidget(self._arc_bar)
+        QShortcut(QKeySequence("Alt+Left"), self, self._return_to_parent_archive)
+
         self.main_lay.addWidget(self.player_area, 1)
         # Kontrol çubuğu alta sabitlenince videonun altında ona ayrılan yer; çubuğu overlay çizer
         self.dock_space = QWidget(self.main_col)
@@ -467,6 +491,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         o.zoom_out_clicked.connect(lambda: self._active_viewer().zoom_by(0.8))
         o.fit_clicked.connect(self._fit_toggle)
         o.rotate_clicked.connect(self._rotate_clicked)
+        o.texture_clicked.connect(self._toggle_model_texture)
         o.edit_clicked.connect(self.edit_current)
         o.video_clicked.connect(self._on_video_click)
         o.video_double_clicked.connect(self._on_video_double_click)
@@ -601,10 +626,12 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.stack.setCurrentIndex(page)
         mode = {PAGE_HOME: PlayerOverlay.MODE_NONE, PAGE_VIDEO: PlayerOverlay.MODE_VIDEO,
                 PAGE_AUDIO: PlayerOverlay.MODE_AUDIO, PAGE_IMAGE: PlayerOverlay.MODE_IMAGE,
-                PAGE_MODEL: PlayerOverlay.MODE_IMAGE}[page]
+                PAGE_MODEL: PlayerOverlay.MODE_IMAGE, PAGE_DOC: PlayerOverlay.MODE_NONE}[page]
         self.overlay.set_model_mode(page == PAGE_MODEL)
         if page != PAGE_MODEL and self.viewer3d is not None:
             self.viewer3d.set_autorotate(False)
+        if page != PAGE_DOC and self.doc_viewer is not None:
+            self.doc_viewer.clear()
         if self.overlay.mode != mode:
             self.overlay.set_mode(mode)
         self._apply_media_bg()
@@ -828,6 +855,9 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             pass
         if self._edit_panel is not None and not self._close_image_editor():
             return
+        if not self._arc_nav_internal:
+            self._archive_stack.clear()
+            self._update_archive_bar()
         item = self.lib.open_path(target)
         self._after_folder_loaded()
         prefs.add_recent(target)
@@ -999,6 +1029,14 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             self.overlay.set_playing(False)
             self.show_page(PAGE_MODEL)
             self._load_model(item)
+        elif item.is_doc:
+            self._setup_series(None)
+            self._stop_slideshow()
+            if self.engine:
+                self.engine.stop()
+            self.overlay.set_playing(False)
+            self.show_page(PAGE_DOC)
+            self._load_doc(item)
         else:
             self._setup_series(None)
             if self.engine:
@@ -1101,7 +1139,73 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
     def _active_viewer(self):
         if self.current is not None and self.current.is_model and self.viewer3d is not None:
             return self.viewer3d
+        if self.current is not None and self.current.is_doc and self.doc_viewer is not None:
+            return self.doc_viewer
         return self.viewer
+
+    def _ensure_doc_viewer(self):
+        if self.doc_viewer is None:
+            from .doc_viewer import DocViewer
+            self.doc_viewer = DocViewer(self.doc_host)
+            self.doc_viewer.print_requested.connect(self.print_current)
+            self.doc_viewer.open_file_requested.connect(self._open_archive_member)
+            self.doc_viewer.back_to_parent_requested.connect(self._return_to_parent_archive)
+            self._doc_lay.addWidget(self.doc_viewer)
+        return self.doc_viewer
+
+    def _update_archive_bar(self):
+        if self._archive_stack:
+            parent_path = self._archive_stack[-1][0]
+            self._arc_back_btn.setText(t("doc_arc_back_to", name=os.path.basename(parent_path)))
+            self._arc_bar.show()
+        else:
+            self._arc_bar.hide()
+        if self.doc_viewer is not None:
+            self.doc_viewer.archive.set_has_parent(bool(self._archive_stack))
+
+    def _open_archive_member(self, path: str):
+        if not is_media(path):
+            self.osd(t("doc_arc_unsupported_member"))
+            return
+        if self.current is not None and self.doc_viewer is not None and self.doc_viewer.archive._reader is not None:
+            arc = self.doc_viewer.archive
+            self._archive_stack.append((self.current.path, arc.model._cwd, arc._reader.password))
+        self._arc_nav_internal = True
+        try:
+            self.open_paths([path])
+        finally:
+            self._arc_nav_internal = False
+        self._update_archive_bar()
+
+    def _return_to_parent_archive(self):
+        if not self._archive_stack:
+            return
+        parent_path, cwd, pw = self._archive_stack.pop()
+        self._arc_restore = (cwd, pw)
+        self._arc_nav_internal = True
+        try:
+            self.open_paths([parent_path])
+        finally:
+            self._arc_nav_internal = False
+            self._arc_restore = None
+        self._update_archive_bar()
+
+    def _load_doc(self, item):
+        v = self._ensure_doc_viewer()
+        v.archive.set_has_parent(bool(self._archive_stack))
+        try:
+            if self._arc_restore is not None:
+                cwd, pw = self._arc_restore
+                from .formats import ARCHIVE_EXT
+                if ext_of(item.path) in ARCHIVE_EXT:
+                    v.clear()
+                    v.stack.setCurrentWidget(v.archive)
+                    v.archive.load(item.path, password=pw or None)
+                    v.archive.restore_cwd(cwd)
+                    return
+            v.load(item.path)
+        except Exception:
+            self.osd(t("cannot_open_doc"))
 
     def _load_model(self, item):
         v = self._ensure_viewer3d()
@@ -1144,7 +1248,16 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         v.set_model(model)
         if lp.get("model_autorotate"):
             v.set_autorotate(True)
+        self.overlay.set_texture(v.show_textures)
         self.overlay.set_zoom(v.zoom_pct())
+
+    def _toggle_model_texture(self):
+        if self.current is None or not self.current.is_model or self.viewer3d is None:
+            return
+        on = not self.viewer3d.show_textures
+        self.viewer3d.set_textures(on)
+        self.overlay.set_texture(on)
+        self.osd(t("m_tex_on") if on else t("m_tex_off"))
 
     def _rotate_clicked(self):
         if self.current is not None and self.current.is_model and self.viewer3d is not None:
@@ -1207,6 +1320,18 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         m = QMenu(self)
         a = m.addAction(t("stop_autorotate") if v.autorotate else t("autorotate"))
         a.triggered.connect(lambda: v.set_autorotate(not v.autorotate))
+        if v.has_animations():
+            am = m.addMenu(t("m_anim_menu"))
+            ap = am.addAction(t("m_anim_pause") if v._anim_playing else t("m_anim_play"))
+            ap.triggered.connect(lambda: v.set_anim_playing(not v._anim_playing))
+            am.addSeparator()
+            for ai, an in enumerate(v.model.animations):
+                ac = am.addAction(an["name"])
+                ac.setCheckable(True)
+                ac.setChecked(v._anim_playing and v._anim_idx == ai)
+                ac.triggered.connect(lambda _=False, i=ai: v.set_anim_index(i))
+            am.addSeparator()
+            am.addAction(t("m_anim_none"), lambda: v.set_anim_index(None))
         m.addAction(t("reset_view"), v.reset_view)
         m.addAction(t("flip_model"), lambda: v.rotate_model("x", -90))
         m.addAction(t("turn_model"), lambda: v.rotate_model("z", 90))
@@ -1221,6 +1346,10 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         wf.setCheckable(True)
         wf.setChecked(v.wireframe)
         wf.triggered.connect(v.set_wireframe)
+        tx = m.addAction(t("toggle_texture"))
+        tx.setCheckable(True)
+        tx.setChecked(v.show_textures)
+        tx.triggered.connect(lambda c: (v.set_textures(c), self.overlay.set_texture(c)))
         gr = m.addAction(t("floor_grid"))
         gr.setCheckable(True)
         gr.setChecked(v.show_grid)
@@ -2263,6 +2392,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             m.addSeparator()
             if self.current.is_video:
                 m.addAction(t("snapshot"), self.take_snapshot)
+                self._add_lens_menu(m)
                 m.addAction(t("add_subtitle") + "…", self.add_subtitle_dialog)
             m.addAction(t("ab_loop"), self.set_ab_point)
             if not self.current.is_stream:
@@ -2327,6 +2457,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             return
         m = QMenu(self)
         m.addAction(t("act_edit_image"), self.edit_current)
+        m.addAction(t("act_print") + "…\tCtrl+P", self.print_current)
         self._add_convert_menu(m, self.current)
         m.addAction(t("slideshow"), self.toggle_slideshow)
         m.addAction(t("rotate"), lambda: self.viewer.rotate_view(90))
@@ -2346,6 +2477,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         a.setCheckable(True)
         a.setChecked(self._cull)
         m.addAction(t("loupe_menu") + "\tZ", lambda: self.osd(t("loupe_hint")))
+        self._add_lens_menu(m)
         m.addAction(t("sim_title") + "…", self.find_similar)
         if self._gps is not None:
             m.addAction(t("act_location"), self.open_location)
@@ -2364,10 +2496,15 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
     def _item_context(self, item, gpos):
         m = QMenu(self)
         m.addAction(t("open"), lambda: self.play_item(item))
-        if not item.is_model:
+        if not item.is_model and not item.is_doc:
             m.addAction(t("act_edit_image") if item.is_image else t("act_edit") + "…", lambda: self.edit_item(item))
         if item.is_image:
+            m.addAction(t("act_print") + "…", lambda: self.print_current(item))
             self._add_convert_menu(m, item)
+        elif item.is_doc:
+            from .print_dialog import can_print
+            if can_print(item.path):
+                m.addAction(t("act_print") + "…", lambda: self.print_current(item))
         elif item.is_model:
             self._add_model_convert_menu(m, item)
         m.addSeparator()
@@ -2386,6 +2523,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             self.toggle_transcript()
         elif key == "edit":
             self.edit_current()
+        elif key == "print":
+            self.print_current()
         elif key == "rotate":
             self._rotate_clicked()
         elif key == "folder_panel":
@@ -2405,6 +2544,8 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
             self.show_info()
         elif key == "ocr":
             self.toggle_image_text()
+        elif key == "lens":
+            self.visual_search()
         elif key == "location":
             self.open_location()
         elif key == "delete" and self.current is not None:
@@ -2414,8 +2555,46 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
                 self._model_context(QCursor.pos())
             elif self.current is not None and self.current.is_image:
                 self._image_context(QCursor.pos())
+            elif self.current is not None and self.current.is_doc:
+                self._doc_context(QCursor.pos())
             else:
                 self._video_context(QCursor.pos())
+
+    def _doc_context(self, gpos):
+        if not self.current or not self.current.is_doc:
+            return
+        from .print_dialog import can_print
+        m = QMenu(self)
+        if can_print(self.current.path):
+            m.addAction(t("act_print") + "…\tCtrl+P", self.print_current)
+            m.addSeparator()
+        m.addAction(t("act_info"), self.show_info)
+        m.addAction(t("act_reveal"), lambda: self.reveal(self.current))
+        m.addAction(t("copy_path"), lambda: QApplication.clipboard().setText(self.current.path))
+        m.addSeparator()
+        m.addAction(t("preferences"), self.show_preferences)
+        m.exec(gpos)
+
+    def print_current(self, item=None):
+        """Görsel, PDF veya Word/metin belgesi için canlı önizlemeli yazdırma penceresini açar."""
+        from .print_dialog import PrintDialog, can_print
+        target = item or self.current
+        if target is None or target.is_stream or not can_print(target.path):
+            self.osd(t("pr_unsupported"))
+            return
+        img = None
+        cur_page = 0
+        if target is self.current and target.is_image and self.viewer.has_image():
+            img = self.viewer.image()
+        elif target is self.current and target.is_doc and self.doc_viewer is not None:
+            cur_page = self.doc_viewer.current_page()
+        try:
+            dlg = PrintDialog(target.path, self, image=img, current_page=cur_page)
+        except Exception as exc:
+            self.osd(t("pr_failed", err=str(exc)))
+            return
+        if dlg.exec() and dlg.result_message:
+            self.osd(dlg.result_message)
 
     # ================================================================== dosya işlemleri
     def reveal(self, item):
@@ -2508,7 +2687,7 @@ class MainWindow(ViewerToolsMixin, QMainWindow):
         self.edit_item(self.current)
 
     def edit_item(self, item):
-        if item is None or item.is_model or item.is_stream:
+        if item is None or item.is_model or item.is_doc or item.is_stream:
             return
         if item.is_image:
             if item is not self.current:

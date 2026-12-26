@@ -308,7 +308,7 @@ class InfoBar(QWidget):
         self.btn_box.setSpacing(8)
         row.addLayout(self.btn_box)
         self.buttons = {}
-        for key, ic in (("series", "tv"), ("transcript", "notes"), ("edit", "cut"), ("ocr", "text_scan"), ("location", "place"),
+        for key, ic in (("series", "tv"), ("transcript", "notes"), ("edit", "cut"), ("print", "print"), ("ocr", "text_scan"), ("lens", "image_search"), ("location", "place"),
                         ("snapshot", "camera"), ("subtitle", "subtitles"),
                         ("download", "download"),
                         # "Klasörde göster": klasör + ok (düz klasör simgesi "klasör aç" düğmeleriyle karışıyordu)
@@ -322,6 +322,7 @@ class InfoBar(QWidget):
         self.btn_more.clicked.connect(lambda: self.action.emit("more"))
         self._kind = None
         self._stream = False          # indirmeden izlenen video: dosya düğmeleri yerine "İndir"
+        self._printable = False
         self._series_mode = None      # "series" | "movie" | None — Dizi düğmesi yalnızca o zaman görünür
         self._has_gps = False         # görselde EXIF konumu varsa "Konum" düğmesi
         self.apply_personalization()
@@ -354,14 +355,18 @@ class InfoBar(QWidget):
             elif key == "transcript":
                 ok = ok and kind in ("video", "audio") and bool(prefs.get("transcript_enabled", False))
             elif key == "edit":
-                ok = ok and kind != "model"   # 3D modeller için düzenleyici yok
+                ok = ok and kind not in ("model", "doc")   # 3D ve belgeler için düzenleyici yok
+            elif key == "print":
+                ok = ok and self._printable
             elif key == "ocr":
                 ok = ok and kind == "image"
+            elif key == "lens":
+                ok = ok and kind in ("image", "video")
             elif key == "location":
                 ok = ok and kind == "image" and self._has_gps
             if key == "download":
                 ok = ok and self._stream
-            elif self._stream and key in ("series", "transcript", "edit", "reveal", "info", "delete", "ocr", "location"):
+            elif self._stream and key in ("series", "transcript", "edit", "print", "reveal", "info", "delete", "ocr", "location"):
                 ok = False
             self._widget(key).setVisible(ok)
 
@@ -385,6 +390,8 @@ class InfoBar(QWidget):
         self.title.setToolTip(item.path if item else "")
         self._kind = item.kind if item else None
         self._stream = bool(item is not None and item.is_stream)
+        from .formats import IMAGE_EXT, PDF_EXT, TEXT_EXT, ext_of
+        self._printable = bool(item is not None and not item.is_stream and ext_of(item.path) in (IMAGE_EXT | PDF_EXT | TEXT_EXT))
         self.buttons["edit"]._label = t("act_edit_image") if self._kind == "image" else t("act_edit")
         theme.icon(self.buttons["edit"], "edit" if self._kind == "image" else "cut", "text", 20)
         self._apply_visibility()

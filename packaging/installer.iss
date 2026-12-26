@@ -16,8 +16,11 @@ AppPublisher=tamga
 DefaultDirName={autopf}\{#AppName}
 ; Eski gamma klasörüne değil, yeni klasöre kurulsun (eskisi [Code]'da silinir)
 UsePreviousAppDir=no
+DirExistsWarning=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
+DisableReadyPage=yes
+DisableFinishedPage=yes
 PrivilegesRequired=lowest
 ; Dosya tarihleri UTC saklansın. Varsayılan "yerel saat": GitHub'da (UTC) derlenen kurulum Türkiye'de tarihleri
 ; 3 saat kaydırıyordu; VLC eklenti önbelleği (plugins.dat) tarih tutmayınca geçersiz sayılıyor, libvlc_new 339
@@ -39,6 +42,7 @@ SolidCompression=yes
 ; Görünüm (Inno Setup 6.7+): Windows 11 stili, Windows'un açık/koyu temasını izler, ayırıcı çizgiler yok.
 ; Renkler kamug'un temalarıyla aynı (koyu: YouTube siyahı, açık: beyaz); görseller make_meta.py'de üretilir.
 WizardStyle=modern dynamic windows11 hidebevels
+WizardSizePercent=115,108
 WizardBackColor=#ffffff
 WizardBackColorDynamicDark=#0f0f0f
 WizardImageBackColor=#ffffff
@@ -78,50 +82,63 @@ turkish.OpenWith=Open with kamug
 english.OpenWith=Open with kamug
 turkish.Desc=Video, müzik, görsel ve 3D modelleri açan evrensel medya oynatıcı
 english.Desc=Universal media player for video, music, images and 3D models
-turkish.StepGroup=Ek bileşenler:
-english.StepGroup=Optional components:
-turkish.TaskStep=STEP / IGES desteği: CAD dosyalarını aç (yaklaşık 85 MB)
-english.TaskStep=STEP / IGES support: open CAD files (about 85 MB)
-turkish.TaskCli=Komut satırı: kamug-export komutunu her yerden çalıştır (PATH'e ekler)
-english.TaskCli=Command line: run the kamug-export command from anywhere (adds to PATH)
-turkish.AssocNeedsStep=STEP / IGES desteği ile
-english.AssocNeedsStep=with STEP / IGES support
-turkish.AssocTitle=Dosya türleri
-english.AssocTitle=File types
-turkish.AssocDesc=kamug hangi dosya türlerini açsın? İstemediklerinin tikini kaldır.
-english.AssocDesc=Which file types should kamug open? Untick the ones you don't want.
-turkish.AssocAll=Tümünü seç
-english.AssocAll=Select all
-turkish.AssocNone=Hiçbirini seçme
-english.AssocNone=Select none
-turkish.AssocVideo=Videolar
-english.AssocVideo=Videos
-turkish.AssocAudio=Müzik
-english.AssocAudio=Music
-turkish.AssocImage=Görseller
-english.AssocImage=Images
-turkish.AssocModel=3D modeller
-english.AssocModel=3D models
+turkish.SetupTitle=Kurulum seçenekleri
+english.SetupTitle=Setup options
+turkish.SetupDesc=Kurulum profilini seç veya kategorileri ve özellikleri tek ekrandan özelleştir.
+english.SetupDesc=Pick a preset or customize file categories and features on one screen.
+turkish.PresetBasic=Basit (Medya)
+english.PresetBasic=Simple (Media)
+turkish.PresetFull=Kapsamlı (Hepsi)
+english.PresetFull=Full (All)
+turkish.PresetAI=Kapsamlı + Yapay Zekâ
+english.PresetAI=Full + AI Tools
+turkish.SecTypes=Dosya türleri
+english.SecTypes=File types
+turkish.SecOpts=Özellikler ve entegrasyon
+english.SecOpts=Features & integration
+turkish.SecAI=Yapay zekâ & web (ilk kullanımda iner)
+english.SecAI=AI & web (downloaded on first use)
+turkish.CatVideo=Video  (.mp4, .mkv, .avi…)
+english.CatVideo=Video  (.mp4, .mkv, .avi…)
+turkish.CatAudio=Müzik & Ses  (.mp3, .flac, .wav…)
+english.CatAudio=Music & Audio  (.mp3, .flac, .wav…)
+turkish.CatImage=Görsel & RAW  (.jpg, .png, .svg…)
+english.CatImage=Images & RAW  (.jpg, .png, .svg…)
+turkish.CatModel=3B Modeller  (.stl, .obj, .glb, .3mf…)
+english.CatModel=3D Models  (.stl, .obj, .glb, .3mf…)
+turkish.CatStep=STEP / IGES (CAD, ~85 MB)
+english.CatStep=STEP / IGES (CAD, ~85 MB)
+turkish.CatDoc=Belgeler & Kod  (.pdf, .docx, .xlsx…)
+english.CatDoc=Docs & Code  (.pdf, .docx, .xlsx…)
+turkish.CatArchive=Arşivler  (.zip, .7z, .rar, .tar…)
+english.CatArchive=Archives  (.zip, .7z, .rar, .tar…)
+turkish.OptDesktop=Masaüstü kısayolu
+english.OptDesktop=Desktop shortcut
+turkish.OptContext=Sağ tık: "Open with kamug"
+english.OptContext=Right-click: "Open with kamug"
+turkish.OptCli=Komut satırı (kamug-export)
+english.OptCli=Command line (kamug-export)
+turkish.OptOcr=Transkript & OCR (metin / formül)
+english.OptOcr=Transcript & OCR (text / formulas)
+turkish.OptYt=Linkten indir / izle (YouTube vb.)
+english.OptYt=Download / stream links (YouTube…)
+turkish.InstallingClean=kamug kuruluyor…
+english.InstallingClean=Installing kamug…
+turkish.TypeDoc=Belge
+english.TypeDoc=Document
 turkish.RunDefaults=Varsayılan uygulama ayarını aç (seçtiğin türler için "Varsayılan olarak ayarla"ya bas)
 english.RunDefaults=Open default app settings (press "Set default" for the selected types)
-
-[Tasks]
-; Dosya türü seçimi ayrı sayfada (aşağıdaki [Code]); her uzantı tek tek seçilebilir
-Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "contextmenu"; Description: "{cm:TaskContext}"; GroupDescription: "{cm:ShellGroup}"
-Name: "step"; Description: "{cm:TaskStep}"; GroupDescription: "{cm:StepGroup}"
-Name: "cli"; Description: "{cm:TaskCli}"; GroupDescription: "{cm:StepGroup}"
 
 [Files]
 Source: "..\build\dist\kamug\*"; DestDir: "{app}"; Excludes: "\step\*"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; İsteğe bağlı STEP / IGES motoru
-Source: "..\build\dist\kamug\step\*"; DestDir: "{app}\step"; Tasks: step; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
+Source: "..\build\dist\kamug\step\*"; DestDir: "{app}\step"; Check: SelStep; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [InstallDelete]
 ; Önceki sürümün Python/Qt dosyaları: üstüne kurunca eskileri kalıyordu (python313 + python314, iki numpy...)
 Type: filesandordirs; Name: "{app}\_internal"
 ; Güncellemede STEP desteğinden vazgeçildiyse eski motoru kaldır
-Type: filesandordirs; Name: "{app}\step"; Tasks: not step
+Type: filesandordirs; Name: "{app}\step"; Check: not SelStep
 ; Eski ad (gamma): Başlat menüsü klasörü (iki kapsamda da) ve masaüstü kısayolu (yenileri kamug adıyla oluşur)
 Type: filesandordirs; Name: "{autoprograms}\gamma"
 Type: filesandordirs; Name: "{userprograms}\gamma"
@@ -131,7 +148,7 @@ Type: files; Name: "{userdesktop}\gamma.lnk"
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"
 Name: "{group}\{cm:UninstallProgram,{#AppName}}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Check: SelDesktop
 
 [Registry]
 ; Uygulama kaydı ("Birlikte aç" listesi ve Varsayılan uygulamalar ayarı)
@@ -175,20 +192,24 @@ Root: HKA; Subkey: "Software\Classes\gamma.model"; ValueType: string; ValueData:
 Root: HKA; Subkey: "Software\Classes\gamma.model"; ValueType: dword; ValueName: "EditFlags"; ValueData: "$00010000"
 Root: HKA; Subkey: "Software\Classes\gamma.model\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
 Root: HKA; Subkey: "Software\Classes\gamma.model\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\gamma.doc"; ValueType: string; ValueData: "{cm:TypeDoc}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\gamma.doc"; ValueType: dword; ValueName: "EditFlags"; ValueData: "$00010000"
+Root: HKA; Subkey: "Software\Classes\gamma.doc\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\gamma.doc\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
 
-; Sağ tık menüsü (isteğe bağlı görev)
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\Kamug"; ValueType: string; ValueData: "{cm:OpenWith}"; Tasks: contextmenu; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\Kamug"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\Kamug\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\Kamug"; ValueType: string; ValueData: "{cm:OpenWith}"; Tasks: contextmenu; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\Kamug"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\Kamug\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\image\shell\Kamug"; ValueType: string; ValueData: "{cm:OpenWith}"; Tasks: contextmenu; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\image\shell\Kamug"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\image\shell\Kamug\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\Directory\shell\Kamug"; ValueType: string; ValueData: "{cm:OpenWith}"; Tasks: contextmenu; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\Directory\shell\Kamug"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Tasks: contextmenu
-Root: HKA; Subkey: "Software\Classes\Directory\shell\Kamug\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: contextmenu
+; Sağ tık menüsü (isteğe bağlı)
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\Kamug"; ValueType: string; ValueData: "{cm:OpenWith}"; Check: SelContextMenu; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\Kamug"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Check: SelContextMenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\video\shell\Kamug\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Check: SelContextMenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\Kamug"; ValueType: string; ValueData: "{cm:OpenWith}"; Check: SelContextMenu; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\Kamug"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Check: SelContextMenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\audio\shell\Kamug\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Check: SelContextMenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\image\shell\Kamug"; ValueType: string; ValueData: "{cm:OpenWith}"; Check: SelContextMenu; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\image\shell\Kamug"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Check: SelContextMenu
+Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\image\shell\Kamug\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Check: SelContextMenu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Kamug"; ValueType: string; ValueData: "{cm:OpenWith}"; Check: SelContextMenu; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Kamug"; ValueType: string; ValueName: "Icon"; ValueData: "{app}\{#AppExe}"; Check: SelContextMenu
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Kamug\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Check: SelContextMenu
 
 ; Gezgin'de STL / OBJ küçük resimleri (KamugThumbs.dll, .NET COM sunucusu; regasm gerekmez)
 Root: HKA; Subkey: "Software\Classes\CLSID\{{7d1c6a52-3f4e-4b8e-9a51-6b0f2a9c4e31}"; ValueType: string; ValueData: "kamug 3D thumbnail provider"; Flags: uninsdeletekey
@@ -220,11 +241,8 @@ Root: HKA; Subkey: "Software\Classes\SystemFileAssociations\.gltf\ShellEx\{{e357
 #include "extensions_registry.iss"
 
 [Run]
-; Windows, programın kendini sessizce varsayılan yapmasına izin vermez. Seçilen türler kamug'un
-; "Varsayılan uygulamalar" sayfasına yazılır; bu sayfadaki tek bir "Varsayılan olarak ayarla" düğmesi hepsini uygular.
-Filename: "ms-settings:defaultapps?registeredAppUser=kamug"; Description: "{cm:RunDefaults}"; Flags: shellexec nowait postinstall skipifsilent; Check: AnyAssoc and not IsAdminInstallMode
-Filename: "ms-settings:defaultapps?registeredAppMachine=kamug"; Description: "{cm:RunDefaults}"; Flags: shellexec nowait postinstall skipifsilent; Check: AnyAssoc and IsAdminInstallMode
-Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Kurulum bitince bitiş ekranı olmadan doğrudan kamug açılır
+Filename: "{app}\{#AppExe}"; Flags: nowait skipifsilent
 ; Uygulama içi güncelleme (kamug/updater.py) sessiz kurar: bitince kamug kullanıcının kendi yetkisiyle yeniden açılır
 Filename: "{app}\{#AppExe}"; Flags: nowait runasoriginaluser; Check: RelaunchAfterUpdate
 
@@ -338,6 +356,131 @@ begin
   RegWriteExpandStringValue(HKCU, 'Environment', 'Path', Path);
 end;
 
+// ---------------------------------------------------------------- Tek ekran kurulum seçenekleri + sade ilerleme çubuğu
+var
+  SetupPage: TWizardPage;
+  ChkVideo, ChkAudio, ChkImage, ChkModel, ChkStep, ChkDoc, ChkArchive: TNewCheckBox;
+  ChkDesktop, ChkContext, ChkCli, ChkOcr, ChkYt: TNewCheckBox;
+  PctLabel: TNewStaticText;
+  OrigClientH: Integer;
+  CompactInstall: Boolean;
+
+function CatSel(Cat: String): Boolean;
+begin
+  if Cat = 'video' then Result := (ChkVideo = nil) or ChkVideo.Checked
+  else if Cat = 'audio' then Result := (ChkAudio = nil) or ChkAudio.Checked
+  else if Cat = 'image' then Result := (ChkImage = nil) or ChkImage.Checked
+  else if Cat = 'model' then Result := (ChkModel = nil) or ChkModel.Checked
+  else if Cat = 'doc' then Result := (ChkDoc <> nil) and ChkDoc.Checked
+  else if Cat = 'archive' then Result := (ChkArchive <> nil) and ChkArchive.Checked
+  else Result := False;
+end;
+
+function AnyAssoc: Boolean;
+begin
+  Result := CatSel('video') or CatSel('audio') or CatSel('image') or CatSel('model') or CatSel('doc') or CatSel('archive');
+end;
+
+function SelDesktop: Boolean;
+begin
+  Result := (ChkDesktop = nil) or ChkDesktop.Checked;
+end;
+
+function SelContextMenu: Boolean;
+begin
+  Result := (ChkContext = nil) or ChkContext.Checked;
+end;
+
+function SelStep: Boolean;
+begin
+  Result := (ChkModel <> nil) and ChkModel.Checked and (ChkStep <> nil) and ChkStep.Checked;
+end;
+
+function SelCli: Boolean;
+begin
+  Result := (ChkCli = nil) or ChkCli.Checked;
+end;
+
+procedure SyncStepEnabled(Sender: TObject);
+begin
+  if (ChkStep <> nil) and (ChkModel <> nil) then
+  begin
+    ChkStep.Enabled := ChkModel.Checked;
+    if not ChkModel.Checked then
+      ChkStep.Checked := False;
+  end;
+end;
+
+procedure ApplyPresetBasic(Sender: TObject);
+begin
+  ChkVideo.Checked := True;
+  ChkAudio.Checked := True;
+  ChkImage.Checked := True;
+  ChkModel.Checked := False;
+  ChkStep.Checked := False;
+  SyncStepEnabled(nil);
+  ChkDoc.Checked := False;
+  ChkArchive.Checked := False;
+  ChkDesktop.Checked := True;
+  ChkContext.Checked := True;
+  ChkCli.Checked := False;
+  ChkOcr.Checked := False;
+  ChkYt.Checked := False;
+end;
+
+procedure ApplyPresetFull(Sender: TObject);
+begin
+  ChkVideo.Checked := True;
+  ChkAudio.Checked := True;
+  ChkImage.Checked := True;
+  ChkModel.Checked := True;
+  SyncStepEnabled(nil);
+  ChkStep.Checked := True;
+  ChkDoc.Checked := True;
+  ChkArchive.Checked := True;
+  ChkDesktop.Checked := True;
+  ChkContext.Checked := True;
+  ChkCli.Checked := True;
+  ChkOcr.Checked := False;
+  ChkYt.Checked := False;
+end;
+
+procedure ApplyPresetAI(Sender: TObject);
+begin
+  ApplyPresetFull(nil);
+  ChkOcr.Checked := True;
+  ChkYt.Checked := True;
+end;
+
+function BoolStr(V: Boolean): String;
+begin
+  if V then Result := 'true' else Result := 'false';
+end;
+
+procedure SaveSetupChoices;
+var
+  Dir, Path, Body: String;
+begin
+  Dir := ExpandConstant('{localappdata}\kamug');
+  ForceDirectories(Dir);
+  Path := Dir + '\setup_choices.json';
+  Body := '{' + #13#10 +
+          '  "transcript_enabled": ' + BoolStr(ChkOcr.Checked) + ',' + #13#10 +
+          '  "yt_enabled": ' + BoolStr(ChkYt.Checked) + ',' + #13#10 +
+          '  "show_docs": ' + BoolStr(ChkDoc.Checked or ChkArchive.Checked) + #13#10 +
+          '}' + #13#10;
+  SaveStringToFile(Path, Body, False);
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  RC: Integer;
+begin
+  // Açık kamug.exe varsa soru sormadan sessizce kapat (Preparing to Install sayfası çıkmasın)
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}', '', SW_HIDE, ewWaitUntilTerminated, RC);
+  Result := '';
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then
@@ -345,7 +488,9 @@ begin
   if CurStep = ssPostInstall then
   begin
     RemoveOldAppDir;
-    SetUserPath(WizardIsTaskSelected('cli'));
+    SetUserPath(SelCli);
+    if not WizardSilent then
+      SaveSetupChoices;
   end;
 end;
 
@@ -357,112 +502,189 @@ begin
     DeleteOldThumbDlls;
 end;
 
-// ---------------------------------------------------------------- Dosya türleri sayfası
-// Gruplar (Video / Müzik / Görsel / 3D) ve altında tek tek uzantılar; hepsi tikli gelir.
-// Güncelleme kurulumunda önceki seçim hatırlanır (yalnızca kaldırılan tikler saklanır,
-// böylece sonraki sürümlerde eklenen yeni türler tikli gelir).
-var
-  AssocPage: TWizardPage;
-  AssocList: TNewCheckListBox;
-  AssocExts: TStringList;   // AssocList ile aynı sırada; grup satırları için ''
-
-#include "extensions_code.iss"
-
-function AssocSel(Ext: String): Boolean;
-var
-  i: Integer;
+function MakeSectionLabel(Parent: TWinControl; Text: String; X, Y, W: Integer): TNewStaticText;
 begin
-  Result := False;
-  if AssocList = nil then Exit;
-  i := AssocExts.IndexOf(Ext);
-  if i >= 0 then Result := AssocList.Checked[i];
+  Result := TNewStaticText.Create(SetupPage);
+  Result.Parent := Parent;
+  Result.Caption := Text;
+  Result.Left := X;
+  Result.Top := Y;
+  Result.Width := W;
+  Result.Font.Style := [fsBold];
 end;
 
-function AnyAssoc: Boolean;
+function MakeChk(Parent: TWinControl; Text: String; X, Y, W: Integer; Checked: Boolean): TNewCheckBox;
+begin
+  Result := TNewCheckBox.Create(SetupPage);
+  Result.Parent := Parent;
+  Result.Caption := Text;
+  Result.Left := X;
+  Result.Top := Y;
+  Result.Width := W;
+  Result.Height := ScaleY(20);
+  Result.Checked := Checked;
+end;
+
+function PrevBool(Key: String; Def: Boolean): Boolean;
 var
-  i: Integer;
+  V: String;
 begin
-  Result := False;
-  if AssocList = nil then Exit;
-  for i := 0 to AssocExts.Count - 1 do
-    if (AssocExts[i] <> '') and AssocList.Checked[i] then
-    begin
-      Result := True;
-      Exit;
-    end;
-end;
-
-procedure SetAllAssoc(V: Boolean);
-var
-  i: Integer;
-begin
-  for i := 0 to AssocList.Items.Count - 1 do
-    AssocList.Checked[i] := V;
-end;
-
-procedure AssocAllClick(Sender: TObject);
-begin
-  SetAllAssoc(True);
-end;
-
-procedure AssocNoneClick(Sender: TObject);
-begin
-  SetAllAssoc(False);
+  V := GetPreviousData(Key, '');
+  if V = '1' then Result := True
+  else if V = '0' then Result := False
+  else Result := Def;
 end;
 
 procedure InitializeWizard;
 var
-  Off: String;
-  i: Integer;
-  BAll, BNone: TNewButton;
+  BBasic, BFull, BAI: TNewButton;
+  ColW, RightX, Y, StepY, BtnW: Integer;
 begin
-  AssocExts := TStringList.Create;
-  AssocPage := CreateCustomPage(wpSelectDir, CustomMessage('AssocTitle'), CustomMessage('AssocDesc'));
+  SetupPage := CreateCustomPage(wpSelectDir, CustomMessage('SetupTitle'), CustomMessage('SetupDesc'));
 
-  BAll := TNewButton.Create(AssocPage);
-  BAll.Parent := AssocPage.Surface;
-  BAll.Caption := CustomMessage('AssocAll');
-  BAll.Width := ScaleX(120);
-  BAll.Height := ScaleY(23);
-  BAll.Left := 0;
-  BAll.Top := AssocPage.SurfaceHeight - BAll.Height;
-  BAll.OnClick := @AssocAllClick;
+  // Üstte 3 kurulum profili düğmesi: Basit | Kapsamlı | Kapsamlı + Yapay Zekâ
+  BtnW := (SetupPage.SurfaceWidth - ScaleX(16)) div 3;
+  BBasic := TNewButton.Create(SetupPage);
+  BBasic.Parent := SetupPage.Surface;
+  BBasic.Caption := CustomMessage('PresetBasic');
+  BBasic.Left := 0;
+  BBasic.Top := 0;
+  BBasic.Width := BtnW;
+  BBasic.Height := ScaleY(26);
+  BBasic.OnClick := @ApplyPresetBasic;
 
-  BNone := TNewButton.Create(AssocPage);
-  BNone.Parent := AssocPage.Surface;
-  BNone.Caption := CustomMessage('AssocNone');
-  BNone.Width := ScaleX(120);
-  BNone.Height := ScaleY(23);
-  BNone.Left := BAll.Left + BAll.Width + ScaleX(8);
-  BNone.Top := BAll.Top;
-  BNone.OnClick := @AssocNoneClick;
+  BFull := TNewButton.Create(SetupPage);
+  BFull.Parent := SetupPage.Surface;
+  BFull.Caption := CustomMessage('PresetFull');
+  BFull.Left := BtnW + ScaleX(8);
+  BFull.Top := 0;
+  BFull.Width := BtnW;
+  BFull.Height := ScaleY(26);
+  BFull.OnClick := @ApplyPresetFull;
 
-  AssocList := TNewCheckListBox.Create(AssocPage);
-  AssocList.Parent := AssocPage.Surface;
-  AssocList.Left := 0;
-  AssocList.Top := 0;
-  AssocList.Width := AssocPage.SurfaceWidth;
-  AssocList.Height := BAll.Top - ScaleY(8);
-  AddAssocItems(AssocList, AssocExts);
+  BAI := TNewButton.Create(SetupPage);
+  BAI.Parent := SetupPage.Surface;
+  BAI.Caption := CustomMessage('PresetAI');
+  BAI.Left := (BtnW + ScaleX(8)) * 2;
+  BAI.Top := 0;
+  BAI.Width := SetupPage.SurfaceWidth - BAI.Left;
+  BAI.Height := ScaleY(26);
+  BAI.OnClick := @ApplyPresetAI;
 
-  Off := ',' + GetPreviousData('AssocOff', '') + ',';
-  if Off <> ',,' then
-    for i := 0 to AssocExts.Count - 1 do
-      if (AssocExts[i] <> '') and (Pos(',' + AssocExts[i] + ',', Off) > 0) then
-        AssocList.Checked[i] := False;
+  ColW := (SetupPage.SurfaceWidth - ScaleX(14)) div 2;
+  RightX := ColW + ScaleX(14);
+  StepY := ScaleY(22);
+
+  // Sol sütun: Dosya türleri (kategori kategori) + 3B altında STEP
+  Y := ScaleY(36);
+  MakeSectionLabel(SetupPage.Surface, CustomMessage('SecTypes'), 0, Y, ColW);
+  Y := Y + ScaleY(20);
+  ChkVideo := MakeChk(SetupPage.Surface, CustomMessage('CatVideo'), 0, Y, ColW, PrevBool('CatVideo', True));
+  Y := Y + StepY;
+  ChkAudio := MakeChk(SetupPage.Surface, CustomMessage('CatAudio'), 0, Y, ColW, PrevBool('CatAudio', True));
+  Y := Y + StepY;
+  ChkImage := MakeChk(SetupPage.Surface, CustomMessage('CatImage'), 0, Y, ColW, PrevBool('CatImage', True));
+  Y := Y + StepY;
+  ChkModel := MakeChk(SetupPage.Surface, CustomMessage('CatModel'), 0, Y, ColW, PrevBool('CatModel', True));
+  ChkModel.OnClick := @SyncStepEnabled;
+  Y := Y + StepY;
+  ChkStep := MakeChk(SetupPage.Surface, CustomMessage('CatStep'), ScaleX(18), Y, ColW - ScaleX(18), PrevBool('CatStep', True));
+  Y := Y + StepY;
+  ChkDoc := MakeChk(SetupPage.Surface, CustomMessage('CatDoc'), 0, Y, ColW, PrevBool('CatDoc', False));
+  Y := Y + StepY;
+  ChkArchive := MakeChk(SetupPage.Surface, CustomMessage('CatArchive'), 0, Y, ColW, PrevBool('CatArchive', False));
+  SyncStepEnabled(nil);
+
+  // Sağ sütun: Windows entegrasyonu + Yapay Zekâ / OCR / Linkten indir
+  Y := ScaleY(36);
+  MakeSectionLabel(SetupPage.Surface, CustomMessage('SecOpts'), RightX, Y, ColW);
+  Y := Y + ScaleY(20);
+  ChkDesktop := MakeChk(SetupPage.Surface, CustomMessage('OptDesktop'), RightX, Y, ColW, PrevBool('OptDesktop', True));
+  Y := Y + StepY;
+  ChkContext := MakeChk(SetupPage.Surface, CustomMessage('OptContext'), RightX, Y, ColW, PrevBool('OptContext', True));
+  Y := Y + StepY;
+  ChkCli := MakeChk(SetupPage.Surface, CustomMessage('OptCli'), RightX, Y, ColW, PrevBool('OptCli', True));
+  Y := Y + StepY + ScaleY(10);
+
+  MakeSectionLabel(SetupPage.Surface, CustomMessage('SecAI'), RightX, Y, ColW);
+  Y := Y + ScaleY(20);
+  ChkOcr := MakeChk(SetupPage.Surface, CustomMessage('OptOcr'), RightX, Y, ColW, PrevBool('OptOcr', False));
+  Y := Y + StepY;
+  ChkYt := MakeChk(SetupPage.Surface, CustomMessage('OptYt'), RightX, Y, ColW, PrevBool('OptYt', False));
+
+  // Kurulum ekranını sadeleştir: boşluksuz kompakt pencere, kalın tam genişlik bar + üstte yüzde
+  OrigClientH := WizardForm.ClientHeight;
+  CompactInstall := False;
+  WizardForm.FilenameLabel.Visible := False;
+  WizardForm.StatusLabel.Visible := False;
+
+  PctLabel := TNewStaticText.Create(WizardForm);
+  PctLabel.Parent := WizardForm.InstallingPage;
+  PctLabel.Left := 0;
+  PctLabel.Top := 0;
+  PctLabel.Width := WizardForm.InnerNotebook.Width;
+  PctLabel.Font.Style := [fsBold];
+  PctLabel.Caption := CustomMessage('InstallingClean') + '  0%';
+
+  WizardForm.ProgressGauge.Left := 0;
+  WizardForm.ProgressGauge.Top := ScaleY(24);
+  WizardForm.ProgressGauge.Width := WizardForm.InnerNotebook.Width;
+  WizardForm.ProgressGauge.Height := ScaleY(26);
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpInstalling then
+  begin
+    WizardForm.FilenameLabel.Visible := False;
+    WizardForm.StatusLabel.Visible := False;
+    WizardForm.MainPanel.Visible := False;
+    if not CompactInstall then
+    begin
+      CompactInstall := True;
+      WizardForm.ClientHeight := ScaleY(126);
+    end;
+    WizardForm.OuterNotebook.Height := ScaleY(82);
+    WizardForm.InnerNotebook.Top := ScaleY(14);
+    WizardForm.InnerNotebook.Height := ScaleY(62);
+    PctLabel.Width := WizardForm.InnerNotebook.Width;
+    WizardForm.ProgressGauge.Left := 0;
+    WizardForm.ProgressGauge.Top := ScaleY(24);
+    WizardForm.ProgressGauge.Width := WizardForm.InnerNotebook.Width;
+    WizardForm.ProgressGauge.Height := ScaleY(26);
+  end else if CompactInstall then
+  begin
+    CompactInstall := False;
+    WizardForm.MainPanel.Visible := True;
+    WizardForm.ClientHeight := OrigClientH;
+  end;
+end;
+
+procedure CurInstallProgressChanged(CurProgress, MaxProgress: Integer);
+var
+  Pct: Integer;
+begin
+  if (PctLabel <> nil) and (MaxProgress > 0) then
+  begin
+    Pct := (CurProgress * 100) div MaxProgress;
+    if Pct > 100 then Pct := 100;
+    PctLabel.Caption := CustomMessage('InstallingClean') + '  ' + IntToStr(Pct) + '%';
+  end;
 end;
 
 procedure RegisterPreviousData(PreviousDataKey: Integer);
-var
-  i: Integer;
-  Off: String;
 begin
-  Off := '';
-  for i := 0 to AssocExts.Count - 1 do
-    if (AssocExts[i] <> '') and not AssocList.Checked[i] then
-    begin
-      if Off <> '' then Off := Off + ',';
-      Off := Off + AssocExts[i];
-    end;
-  SetPreviousData(PreviousDataKey, 'AssocOff', Off);
+  if ChkVideo = nil then Exit;
+  SetPreviousData(PreviousDataKey, 'CatVideo', IntToStr(Ord(ChkVideo.Checked)));
+  SetPreviousData(PreviousDataKey, 'CatAudio', IntToStr(Ord(ChkAudio.Checked)));
+  SetPreviousData(PreviousDataKey, 'CatImage', IntToStr(Ord(ChkImage.Checked)));
+  SetPreviousData(PreviousDataKey, 'CatModel', IntToStr(Ord(ChkModel.Checked)));
+  SetPreviousData(PreviousDataKey, 'CatStep', IntToStr(Ord(ChkStep.Checked)));
+  SetPreviousData(PreviousDataKey, 'CatDoc', IntToStr(Ord(ChkDoc.Checked)));
+  SetPreviousData(PreviousDataKey, 'CatArchive', IntToStr(Ord(ChkArchive.Checked)));
+  SetPreviousData(PreviousDataKey, 'OptDesktop', IntToStr(Ord(ChkDesktop.Checked)));
+  SetPreviousData(PreviousDataKey, 'OptContext', IntToStr(Ord(ChkContext.Checked)));
+  SetPreviousData(PreviousDataKey, 'OptCli', IntToStr(Ord(ChkCli.Checked)));
+  SetPreviousData(PreviousDataKey, 'OptOcr', IntToStr(Ord(ChkOcr.Checked)));
+  SetPreviousData(PreviousDataKey, 'OptYt', IntToStr(Ord(ChkYt.Checked)));
 end;

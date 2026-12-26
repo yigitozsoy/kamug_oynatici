@@ -8,15 +8,16 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas = [(os.path.join(ROOT, "kamug", "assets"), os.path.join("kamug", "assets"))]
 binaries = []
 hiddenimports = [
-    "PyQt6.QtSvg", "PyQt6.QtNetwork", "PyQt6.QtOpenGL", "PyQt6.QtOpenGLWidgets", "vlc",
+    "PyQt6.QtSvg", "PyQt6.QtNetwork", "PyQt6.QtOpenGL", "PyQt6.QtOpenGLWidgets", "PyQt6.QtPrintSupport", "vlc",
+    "DracoPy", "meshopt", "texture2ddecoder", "assimp_py", "openpyxl", "xlrd", "ezdxf", "py7zr",
     "imagecodecs._jpegxl", "imagecodecs._shared", "imagecodecs._imcd",
     # İsteğe bağlı STEP motoru (gmsh.py, <exe>\step\ klasöründen yüklenir) bu standart modülleri kullanır
     "ctypes.util", "signal", "platform",
     # BiRefNet için ilk kullanımda inen onnxruntime (tools\onnxruntime) bu standart modülleri içe aktarır
     "socket", "pickle", "datetime", "textwrap", "sysconfig", "inspect", "dis", "ast", "tokenize", "annotationlib",
 ]
-# rawpy: RAW fotoğraflar (LibRaw DLL'leri), zxingcpp: QR / barkod okuma
-for pkg in ("imageio_ffmpeg", "pillow_heif", "rawpy", "zxingcpp"):
+# rawpy: RAW fotoğraflar (LibRaw DLL'leri), zxingcpp: QR / barkod okuma, pxr: USD / USDZ, pypdfium2: PDF
+for pkg in ("imageio_ffmpeg", "pillow_heif", "rawpy", "zxingcpp", "pxr", "pypdfium2"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b

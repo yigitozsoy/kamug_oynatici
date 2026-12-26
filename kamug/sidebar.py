@@ -80,7 +80,7 @@ class MediaModel(QAbstractListModel):
 
 
 def _kind_label(it):
-    return {"video": t("video"), "audio": t("audio"), "image": t("image"), "model": t("model")}.get(it.kind, "")
+    return {"video": t("video"), "audio": t("audio"), "image": t("image"), "model": t("model"), "doc": t("doc")}.get(it.kind, "")
 
 
 def _placeholder_color(name):
@@ -95,6 +95,10 @@ class MediaDelegate(QStyledItemDelegate):
         self.model = model
 
     def sizeHint(self, option, index):
+        it = index.data(Qt.ItemDataRole.UserRole)
+        if it is not None and it.is_doc:
+            side = max(52, min(76, int(thumb_size()[1] * 0.68)))
+            return QSize(option.rect.width(), side + 10)
         return QSize(option.rect.width(), thumb_size()[1] + 8)
 
     def paint(self, p: QPainter, option, index):
@@ -115,7 +119,10 @@ class MediaDelegate(QStyledItemDelegate):
             p.fillPath(path, bg)
 
         tw_, th_ = thumb_size()
-        tr = QRectF(r.left() + 8, r.top() + 4, tw_, th_)
+        if it.is_doc:
+            side = max(52, min(76, int(th_ * 0.68)))
+            tw_, th_ = side, side
+        tr = QRectF(r.left() + 8, r.top() + (r.height() - th_) / 2, tw_, th_)
         clip = QPainterPath()
         clip.addRoundedRect(tr, 8, 8)
         pm = self.model.thumbs.get(it.path)
@@ -155,7 +162,7 @@ class MediaDelegate(QStyledItemDelegate):
                 g.setColorAt(0, base)
                 g.setColorAt(1, base.darker(115))
             p.fillRect(tr, g)
-            name = {"video": "movie", "audio": "music", "image": "image", "model": "view_in_ar"}.get(it.kind, "file_open")
+            name = {"video": "movie", "audio": "music", "image": "image", "model": "view_in_ar", "doc": "draft"}.get(it.kind, "file_open")
             ic = icons.pixmap(name, "#ffffff" if it.is_audio else color("text3"), 30)
             p.drawPixmap(int(tr.center().x() - 15), int(tr.center().y() - 15), ic)
         if is_cur:
@@ -169,33 +176,34 @@ class MediaDelegate(QStyledItemDelegate):
         badge = ""
         if it.kind in ("video", "audio") and it.duration and it.duration > 0:
             badge = fmt_time(it.duration)
-        elif it.is_image or it.is_model:
+        elif it.is_image or it.is_model or it.is_doc:
             badge = it.ext.strip(".").upper()
         if badge:
             f = QFont(option.font)
-            f.setPixelSize(12)
+            f.setPixelSize(10 if it.is_doc else 12)
             f.setWeight(QFont.Weight.DemiBold)
             p.setFont(f)
             fm = QFontMetrics(f)
-            bw = fm.horizontalAdvance(badge) + 8
-            br = QRectF(tr.right() - bw - 4, tr.bottom() - 20 - 4, bw, 20)
+            bh = 16 if it.is_doc else 20
+            bw = min(int(tr.width()) - 6, fm.horizontalAdvance(badge) + (6 if it.is_doc else 8))
+            br = QRectF(tr.right() - bw - 3, tr.bottom() - bh - 3, bw, bh)
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(0, 0, 0, 205))
             p.drawRoundedRect(br, 4, 4)
             p.setPen(QColor("#ffffff"))
-            p.drawText(br, Qt.AlignmentFlag.AlignCenter, badge)
+            p.drawText(br, Qt.AlignmentFlag.AlignCenter, fm.elidedText(badge, Qt.TextElideMode.ElideRight, bw - 4))
 
         # Metinler
         x = tr.right() + 10
         tw = r.right() - x - 8
         f = QFont(option.font)
-        f.setPixelSize(14)
+        f.setPixelSize(13 if it.is_doc else 14)
         f.setWeight(QFont.Weight.DemiBold)
         p.setFont(f)
         fm = QFontMetrics(f)
         p.setPen(QColor(color("text")))
-        lines = self._wrap(it.title, fm, tw, 2)
-        y = r.top() + 6
+        lines = self._wrap(it.title, fm, tw, 1 if it.is_doc else 2)
+        y = r.top() + (8 if it.is_doc else 6)
         for ln in lines:
             p.drawText(QRectF(x, y, tw, fm.height()), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, ln)
             y += fm.height()
@@ -302,7 +310,7 @@ class Sidebar(QWidget):
         chips = QHBoxLayout(self.chip_row)
         self._chip_lay = chips
         self.chips = {}
-        for key in ("all", "video", "audio", "image", "model"):
+        for key in ("all", "video", "audio", "image", "model", "doc"):
             c = Chip(t("f_" + key))
             c.clicked.connect(lambda _=False, k=key: self._on_chip(k))
             chips.addWidget(c)
@@ -320,7 +328,7 @@ class Sidebar(QWidget):
         self.view.setMouseTracking(True)
         self.view.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.view.verticalScrollBar().setSingleStep(24)
-        self.view.setUniformItemSizes(True)
+        self.view.setUniformItemSizes(False)
         self.view.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.view.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
